@@ -73,7 +73,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml down
 | SMS gateway account | SMS reminders | Optional |
 | Google Cloud OAuth client | "Continue with Google" button | Optional |
 
-Vercel or similar website hosting alone is not enough, because n8n and the reminder worker must run all the time.
+Vercel or similar website hosting alone is not enough, because n8n and the reminder worker must run all the time. Vercel can still host the website and the API (see B8).
 
 ### B2. Prepare Supabase
 
@@ -156,6 +156,16 @@ They are imported and switched on at the first start:
 Passwords are stored in n8n as credentials. If you later change the SMTP or SMS settings, change them in n8n under **Credentials** as well.
 
 **SMS:** gateways in Bangladesh each use a different format. Set `SMS_GATEWAY_URL`, `SMS_GATEWAY_TOKEN` and `SMS_ENABLED=true` before the first start, then open the SMS step of workflow 1 and match its fields to your gateway's documentation. This step has not been tested against a real gateway.
+
+### B8. Website and API on Vercel
+
+`vercel.json` runs the website (`frontend/`) and the API (`backend/`) as one Vercel project: `/api/...` goes to the API, everything else to the website. n8n and the reminder worker do not run on Vercel, so reminders are not sent from there.
+
+1. Vercel does not run `python -m app.migrate`. Apply `supabase/migrations/*.sql` once in the Supabase SQL Editor, in order, and record each file in `app_migrations` with its SHA-256, or run `python -m app.migrate` from a computer with `DATABASE_URL` set.
+2. In the Vercel project, **Settings, Environment Variables**, add: `APP_ENV=production`, `PUBLIC_URL` (the Vercel address), `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `DATABASE_URL` and `DATA_ENCRYPTION_KEY`. For `DATABASE_URL` use the **Transaction pooler** (port 6543), which suits serverless functions.
+3. Chat, staff messages and phone codes use Redis for rate limits. Add a Redis store (for example Upstash from the Vercel Marketplace) and set `REDIS_URL`, otherwise those requests fail.
+4. In Supabase **Authentication, URL configuration**, set the Site URL and redirect URL to the Vercel address.
+5. Redeploy after changing any variable.
 
 ---
 
