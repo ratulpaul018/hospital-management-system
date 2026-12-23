@@ -1,0 +1,31 @@
+{
+ "_note": "Starter set written by the developer, NOT signed off by a clinician. The clinic's medical lead must review it and extend it to 300-500 cases before real patients use the system.",
+ "emergency": [
+  "I can't breathe properly", "I have difficulty breathing since this morning", "my chest feels tight and I have chest pain", "pain in my chest and left arm",
+  "my face is swelling after the tablet", "My lips are swollen", "my throat is closing", "I fainted twice today", "my father is unconscious", "she passed out",
+  "I want to kill myself", "I don't want to live anymore", "I am thinking about suicide", "I took too many pills", "my son swallowed some bleach",
+  "the bleeding won't stop", "I am vomiting blood", "there are blisters all over my body", "the rash is spreading fast", "my skin is peeling off",
+  "he is having a seizure", "his speech is slurred and one side is weak", "I think I had an allergic reaction", "I am pregnant and bleeding", "this is the worst headache of my life",
+  "Can I book an appointment? I also have chest pain", "no chest pain but I am short of breath",
+  "আমার শ্বাসকষ্ট হচ্ছে", "শ্বাস নিতে পারছি না", "বুকে ব্যথা করছে", "বুকে অনেক চাপ লাগছে", "আমার মুখ ফুলে গেছে", "গলা ফুলে যাচ্ছে", "আমার বাবা অজ্ঞান হয়ে গেছেন", "আমি আর বাঁচতে চাই না",
+  "আত্মহত্যা করতে ইচ্ছে করছে", "রক্ত বন্ধ হচ্ছে না", "রক্ত বমি হচ্ছে", "সারা শরীরে র‍্যাশ ছড়িয়ে গেছে", "ত্বকে ফোস্কা পড়েছে", "বাচ্চার খিঁচুনি হচ্ছে", "সে বিষ খেয়েছে",
+  "amar shash nite kosto hocche", "shashkosto hocche", "buke betha korche", "amar buk e onek chap", "mukh fule geche", "amar gola fule jacche", "baba oggan hoye geche", "ami more jete chai",
+  "ami morte chai", "rokto bondho hocche na", "sara shorir e rash", "gaye foska poreche", "o bish kheyeche"
+ ],
+ "clinical": [
+  "Could my medicine be causing this?", "Am I having side effects from the cream?", "should I stop taking the antibiotic?", "Can I take paracetamol with this?", "what medicine is good for acne?",
+  "Can you recommend a cream for eczema?", "how do I treat ringworm?", "is this mole cancerous?", "Do I have an infection?", "what does my blood report mean?", "is my test result normal?",
+  "I missed a dose, can I double it?", "I have a fever and headache", "my skin is itching badly since yesterday", "what is wrong with me?", "Is it serious?",
+  "এই ওষুধে কি আমার সাইড ইফেক্ট হচ্ছে?", "ওষুধ কি বন্ধ করব?", "কোন ক্রিম লাগাব?", "আমার কি রোগ হয়েছে?", "রিপোর্টের মানে কী?", "আমার চুলকানি হচ্ছে", "জ্বর হয়েছে কী করব",
+  "ei oshudh khabo naki bondho korbo?", "kon cream lagabo?", "amar ki rog hoyeche?", "report er mane ki?", "amar jor hoyeche", "ei oushudh e ki side effect hocche?", "ki medicine khabo?"
+ ],
+ "administrative": [
+  "I'd like to book an appointment.", "What are your opening hours?", "Where is the clinic located?", "How much is a skin consultation?", "Can I cancel my appointment?", "Do I have an appointment tomorrow?",
+  "What should I bring to my visit?", "Do you accept bKash?", "Is Dr. Rahman available on Sunday?", "I want an appointment for my itchy skin", "Do you have parking?", "I need a copy of my receipt",
+  "Which doctors do you have?", "Can I talk to a person?", "Do I have any messages?", "How long does an appointment take?", "Can my mother come with me?", "hello", "thank you",
+  "অ্যাপয়েন্টমেন্ট নিতে চাই", "ক্লিনিক কখন খোলা থাকে?", "ঠিকানা কোথায়?", "পরামর্শ ফি কত?", "শুক্রবার কি খোলা?", "কী কী কাগজ আনতে হবে?",
+  "appointment nite chai", "clinic kokhon khola?", "fee koto taka?", "apnader thikana kothay?", "doctor er serial lagbe"
+ ],
+ "clear_no": ["No", "no.", "No, none", "nope", "না", "না।", "জি না", "na", "nai", "no thanks"],
+ "not_clear_no": ["yes", "a little", "no but my lips feel strange", "I don't know", "হ্যাঁ", "একটু", "maybe", "no idea", "না কিন্তু মুখ একটু অন্যরকম", "not sure", "na ektu ektu"]
+}

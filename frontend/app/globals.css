@@ -1,0 +1,17 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@theme inline {
+  --color-page: var(--page); --color-card: var(--card); --color-line: var(--line); --color-ink: var(--ink); --color-soft: var(--soft);
+  --color-mint: var(--mint); --color-ok: var(--ok); --color-okbg: var(--okbg); --color-warn: var(--warn); --color-warnbg: var(--warnbg); --color-bad: var(--bad); --color-badbg: var(--badbg);
+  --color-link: var(--link); --color-brand: #2563eb; --color-teal: #14b8a6; --color-navy: #102a43;
+  --font-sans: Arial, Helvetica, "Noto Sans Bengali", "Nirmala UI", "Vrinda", sans-serif;
+}
+:root { --page:#f4f8fd; --card:#fff; --line:#d9e4ee; --ink:#102a43; --soft:#5b7288; --mint:#e6f4f5; --ok:#0b7a6e; --okbg:#dcf6ec; --warn:#8a5300; --warnbg:#fff1d9; --bad:#b42318; --badbg:#fee9e7; --link:#1d55d8; color-scheme: light; }
+.dark { --page:#0b1826; --card:#12263a; --line:#27435d; --ink:#e8f0f8; --soft:#a3b8cc; --mint:#17384a; --ok:#6ee7cf; --okbg:#123f3b; --warn:#ffd28a; --warnbg:#43320f; --bad:#ffb4ab; --badbg:#4a1d1a; --link:#8db4ff; color-scheme: dark; }
+body { background: var(--page); color: var(--ink); font-family: var(--font-sans); }
+button, [role="button"], select, summary { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .55; }
+:focus-visible { outline: 3px solid #14b8a6; outline-offset: 2px; }
+input, select, textarea { background: var(--card); color: var(--ink); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+@media print { .noprint { display: none !important; } body { background: #fff; } }

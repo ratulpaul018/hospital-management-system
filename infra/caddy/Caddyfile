@@ -1,0 +1,15 @@
+import common.caddy
+
+{$SITE_ADDRESS} {
+	header Strict-Transport-Security "max-age=31536000"
+	import app
+	handle {
+		reverse_proxy web:3000
+	}
+}
+
+{$N8N_SITE_ADDRESS} {
+	# Webhooks are only called inside the Docker network, so they are closed to the internet.
+	respond /webhook/* 404
+	reverse_proxy n8n:5678
+}

@@ -1,0 +1,167 @@
+{
+  "id": "hmsFailed0000001",
+  "name": "HMS 2 - Undelivered notification alert",
+  "nodes": [
+    {
+      "id": "note1",
+      "name": "Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        -240
+      ],
+      "parameters": {
+        "content": "## Undelivered notification alert\nEvery hour, checks for notifications that failed all five attempts in the last day and tells the administrators.",
+        "width": 480,
+        "height": 130
+      }
+    },
+    {
+      "id": "s0",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -240,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "minutesPastTheHour": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s1",
+      "name": "Get clinic counts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "url": "http://api:8000/api/automation/n8n/summary",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "hmsHeaderAuth001",
+          "name": "HMS shared secret"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "s2",
+      "name": "Any undelivered?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "red_today }}0",
+              "leftValue": "={{ $json.undelivered_today }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "s3",
+      "name": "Email administrators",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        500,
+        -60
+      ],
+      "parameters": {
+        "fromEmail": "clinic-sender@example.invalid",
+        "toEmail": "={{ $json.admin_emails }}",
+        "subject": "={{ $json.clinic }}: {{ $json.undelivered_today }} notification(s) could not be delivered",
+        "emailFormat": "text",
+        "text": "=These notifications failed five times in the last 24 hours: {{ $json.undelivered_today }}\n\nOpen Automation in the admin dashboard to see the reason and retry.",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "id": "hmsSmtp000000001",
+          "name": "HMS email (SMTP)"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every hour": {
+      "main": [
+        [
+          {
+            "node": "Get clinic counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get clinic counts": {
+      "main": [
+        [
+          {
+            "node": "Any undelivered?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any undelivered?": {
+      "main": [
+        [
+          {
+            "node": "Email administrators",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {}
+}

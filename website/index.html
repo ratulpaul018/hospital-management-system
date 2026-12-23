@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HealthCare AI Clinic (demo)</title>
+<style>
+:root{--page:#f4f8fd;--card:#fff;--line:#d9e4ee;--ink:#102a43;--soft:#5b7288;--mint:#e6f4f5;--bad:#b42318;--badbg:#fee9e7;--btn:#1d55d8;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--page:#0b1826;--card:#12263a;--line:#27435d;--ink:#e8f0f8;--soft:#a3b8cc;--mint:#17384a;--bad:#ffb4ab;--badbg:#4a1d1a;--btn:#2563eb;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.55 Arial,"Noto Sans Bengali","Nirmala UI",sans-serif}
+header,main,footer{max-width:960px;margin:auto;padding:14px 16px}
+nav{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+nav b{margin-right:auto;font-size:19px}
+button,input,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;padding:8px 12px;background:var(--card)}
+button{cursor:pointer}
+.go,nav .on{background:var(--btn);border-color:var(--btn);color:#fff}
+:focus-visible{outline:3px solid #14b8a6}
+h1{font-size:clamp(28px,5vw,44px);line-height:1.15;margin:28px 0 10px}
+.note{color:var(--soft);font-size:14px}
+.sos{background:var(--badbg);color:var(--bad);padding:10px 14px;border-radius:8px}
+.row{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:10px 0}
+form{display:grid;gap:10px;max-width:460px}
+label{display:grid;gap:4px}
+#log{background:var(--mint);border-radius:10px;padding:12px;height:320px;overflow:auto}
+#log p{background:var(--card);padding:8px 12px;border-radius:8px;margin:0 0 8px;max-width:85%}
+#log p.u{margin-left:auto}
+</style>
+</head>
+<body>
+<header><nav id="nav"></nav></header>
+<main id="main"></main>
+<footer class="note">Demo with made-up data. It is saved only in this browser. Do not enter real patient information.</footer>
+<script>
+const docs=[
+ {n:"Dr. Demo Hasan",s:"Dermatology",b:"চর্মরোগ",fee:1000,days:"Sun to Thu"},
+ {n:"Dr. Demo Rahman",s:"Medicine",b:"মেডিসিন",fee:800,days:"Sat to Wed"},
+ {n:"Dr. Demo Akter",s:"Paediatrics",b:"শিশুরোগ",fee:900,days:"Sun to Thu"}];
+const times=["10:00","10:30","11:00","17:00","17:30","18:00"];
+const bn={Home:"হোম",Doctors:"ডাক্তার",Book:"অ্যাপয়েন্টমেন্ট",Assistant:"সহকারী",Dashboard:"ড্যাশবোর্ড"};
+let lang="en",page="Home",role="Patient",pick=0,msg="";
+let appts=[];
+try{appts=JSON.parse(localStorage.getItem("hms-demo"))||[]}catch(e){}
+const save=()=>{try{localStorage.setItem("hms-demo",JSON.stringify(appts))}catch(e){}};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const t=k=>lang=="bn"?bn[k]||k:k;
+const $=id=>document.getElementById(id);
+const chat=[["a","Hello. Ask me about doctors, fees, hours or booking. I do not give a diagnosis."]];
+const sos='<p class="sos">Emergency? Call <a href="tel:999" style="color:inherit"><b>999</b></a> or go to the nearest hospital.</p>';
+
+function go(p){page=p;msg="";draw()}
+function book(i){pick=i;go("Book")}
+function doctorList(){return docs.map((d,i)=>`<div class="row"><div><b>${d.n}</b><br>${lang=="bn"?d.b:d.s}<br><span class="note">${d.days}, fee ৳${d.fee}</span></div><button class="go" onclick="book(${i})">Book visit</button></div>`).join("")}
+
+const views={
+Home:()=>`<h1>${lang=="bn"?"আপনার ডাক্তারের অ্যাপয়েন্টমেন্ট নিন":"See the right doctor without waiting on the phone"}</h1><p>Book a visit, ask the assistant a question, and follow your appointments in one place.</p><p><button class="go" onclick="go('Book')">Book a visit</button> <button onclick="go('Assistant')">Ask the assistant</button></p>${sos}${doctorList()}`,
+Doctors:()=>`<h1>${t("Doctors")}</h1>${doctorList()}`,
+Book:()=>{const today=new Date(Date.now()+864e5).toLocaleDateString("en-CA");return `<h1>Book a visit</h1><form onsubmit="submitBooking(event)">
+<label>Doctor<select id="d">${docs.map((d,i)=>`<option value="${i}" ${i==pick?"selected":""}>${d.n}, ${d.s}</option>`).join("")}</select></label>
+<label>Date<input id="date" type="date" min="${today}" value="${today}" required></label>
+<label>Time<select id="time">${times.map(x=>`<option>${x}</option>`).join("")}</select></label>
+<label>Patient name<input id="name" required maxlength="60" placeholder="Use a made-up name"></label>
+<button class="go">Book visit</button></form><p role="status">${msg}</p>`},
+Assistant:()=>`<h1>${t("Assistant")}</h1>${sos}<div id="log">${chat.map(m=>`<p class="${m[0]}">${esc(m[1])}</p>`).join("")}</div><form onsubmit="ask(event)" style="max-width:none;margin-top:10px"><input id="q" aria-label="Your question" placeholder="Type your question" required><button class="go">Send</button></form><p class="note">Scripted demo replies, not a real AI model.</p>`,
+Dashboard:()=>{const count=s=>appts.filter(a=>a.status==s).length;return `<h1>${t("Dashboard")}</h1>
+<label style="max-width:220px">View as<select onchange="role=this.value;draw()">${["Patient","Reception","Doctor","Admin"].map(r=>`<option ${r==role?"selected":""}>${r}</option>`).join("")}</select></label>
+${role=="Admin"?`<div class="row"><span>Total: <b>${appts.length}</b></span><span>Booked: <b>${count("Booked")}</b></span><span>Checked in: <b>${count("Checked in")}</b></span><span>Completed: <b>${count("Completed")}</b></span></div><p><button onclick="if(this.dataset.sure){appts=[];save();draw()}else{this.dataset.sure=1;this.textContent='Press again to delete all'}">Reset demo data</button></p>`:
+appts.length?appts.map((a,i)=>`<div class="row"><div><b>${esc(a.name)}</b><br>${docs[a.d].n}<br><span class="note">${esc(a.date)} at ${a.time}, ${a.status}</span></div>${action(a,i)}</div>`).join(""):`<p>No appointments yet. <button onclick="go('Book')">Book a visit</button></p>`}`}
+};
+function action(a,i){
+ const b=(label,to)=>`<button onclick="appts[${i}].status='${to}';save();draw()">${label}</button>`;
+ if(role=="Patient"&&a.status=="Booked")return b("Cancel visit","Cancelled");
+ if(role=="Reception"&&a.status=="Booked")return b("Check in","Checked in");
+ if(role=="Doctor"&&a.status=="Checked in")return b("Complete visit","Completed");
+ return "";
+}
+function submitBooking(e){
+ e.preventDefault();
+ const a={d:+$("d").value,date:$("date").value,time:$("time").value,name:$("name").value.trim(),status:"Booked"};
+ if(!a.name){msg="Enter a patient name.";}
+ else if(appts.some(x=>x.d==a.d&&x.date==a.date&&x.time==a.time&&x.status!="Cancelled"))msg="That time is taken. Choose another time.";
+ else{appts.push(a);save();msg="Visit booked. See it in the Dashboard."}
+ pick=a.d;draw();
+}
+function ask(e){
+ e.preventDefault();
+ const q=$("q").value.trim(),s=q.toLowerCase();if(!q)return;
+ let r="I don't know that one. Please contact the clinic reception.";
+ if(/chest pain|breath|bleeding|unconscious|stroke|seizure|suicid|poison|বুকে ব্যথা|শ্বাস|রক্ত|অজ্ঞান|খিঁচুনি/.test(s))r="This may be an emergency. Call 999 now or go to the nearest hospital.";
+ else if(/fee|cost|price|ফি/.test(s))r=docs.map(d=>`${d.s}: ৳${d.fee}`).join(", ");
+ else if(/hour|time|open|সময়/.test(s))r="Demo visit times are 10:00 to 11:00 and 17:00 to 18:00.";
+ else if(/book|appointment|অ্যাপয়েন্টমেন্ট/.test(s))r="Open Book, choose a doctor, date and time, then press Book visit.";
+ else if(/doctor|ডাক্তার/.test(s))r=docs.map(d=>`${d.n} (${d.s})`).join(", ");
+ chat.push(["u",q],["a",r]);draw();$("log").scrollTop=1e6;$("q").focus();
+}
+function draw(){
+ $("nav").innerHTML="<b>HealthCare AI Clinic</b>"+Object.keys(views).map(p=>`<button class="${p==page?"on":""}" onclick="go('${p}')">${t(p)}</button>`).join("")+`<button onclick="lang=lang=='en'?'bn':'en';document.documentElement.lang=lang;draw()">${lang=="en"?"বাংলা":"English"}</button>`;
+ $("main").innerHTML=views[page]();
+}
+draw();
+</script>
+</body>
+</html>

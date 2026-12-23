@@ -1,0 +1,127 @@
+"use client";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { bn } from "./bn";
+
+export type Role = "patient" | "doctor" | "receptionist" | "nurse" | "admin" | "auditor";
+export type Me = { id: string; email: string; full_name: string; role: Role; patient_id: string | null; doctor_id: string | null; identity_verified: boolean;
+  profile: null | Record<string, string | null>; consents: null | Record<string, boolean> };
+export type Config = { supabase_url: string; supabase_key: string; timezone: string; clinic: { name: string; phone: string; address: string; emergency_number: string }; ai_enabled: boolean; ai_provider: string; demo: boolean };
+// The API returns plain JSON rows; pages read the fields they show.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Row = any;
+
+export const COUNTRIES: Record<string, { name: string; number: string }> = {
+  BD: { name: "Bangladesh", number: "999" }, IN: { name: "India", number: "112" }, AE: { name: "United Arab Emirates", number: "998" }, MY: { name: "Malaysia", number: "999" },
+  GB: { name: "United Kingdom", number: "999" }, US: { name: "United States", number: "911" }, CA: { name: "Canada", number: "911" }, AU: { name: "Australia", number: "000" },
+};
+
+export class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
+
+type Ctx = {
+  config: Config | null; supabase: SupabaseClient | null; me: Me | null; ready: boolean; mfaNeeded: boolean; loadError: string;
+  lang: "en" | "bn"; setLang: (l: "en" | "bn") => void; dark: boolean; setDark: (d: boolean) => void; country: string; setCountry: (c: string) => void; zone: string; setZone: (z: string) => void;
+  t: (s: string) => string; api: <T = Row>(path: string, opt?: { method?: string; body?: unknown; form?: FormData; headers?: Record<string, string>; blob?: boolean }) => Promise<T>;
+  refresh: () => Promise<void>; emergency: string; fmt: (iso: string, style?: "full" | "date" | "time" | "short") => string;
+};
+const C = createContext<Ctx>(null as unknown as Ctx);
+export const useApp = () => useContext(C);
+
+function stored(key: string, fallback: string) { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } }
+function store(key: string, v: string) { try { localStorage.setItem(key, v); } catch { /* private mode */ } }
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [config, setConfig] = useState<Config | null>(null);
+  const [supabase, setSupabase] = useState<SupabaseClient | null>(null);
+  const [me, setMe] = useState<Me | null>(null);
+  const [ready, setReady] = useState(false);
+  const [mfaNeeded, setMfa] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [lang, _lang] = useState<"en" | "bn">("en");
+  const [dark, _dark] = useState(false);
+  const [country, _country] = useState("BD");
+  const [zone, setZone] = useState("Asia/Dhaka");
+
+  const setLang = (l: "en" | "bn") => { _lang(l); store("lang", l); document.documentElement.lang = l; if (me) api("/me/language", { method: "PUT", body: { language: l } }).catch(() => {}); };
+  const setDark = (d: boolean) => { _dark(d); store("dark", d ? "1" : ""); document.documentElement.classList.toggle("dark", d); };
+  const setCountry = (c: string) => { _country(c); store("country", c); };
+
+  const call = useCallback(async (client: SupabaseClient | null, path: string, opt: { method?: string; body?: unknown; form?: FormData; headers?: Record<string, string>; blob?: boolean } = {}) => {
+    const headers: Record<string, string> = { ...opt.headers };
+    const token = (await client?.auth.getSession())?.data.session?.access_token;
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (opt.body !== undefined) headers["Content-Type"] = "application/json";
+    let r: Response;
+    try { r = await fetch(`/api${path}`, { method: opt.method ?? "GET", headers, body: opt.form ?? (opt.body !== undefined ? JSON.stringify(opt.body) : undefined) }); }
+    catch { throw new ApiError(0, "Cannot reach the clinic server. Check your internet connection."); }
+    if (!r.ok) {
+      const d = await r.json().catch(() => null);
+      throw new ApiError(r.status, typeof d?.detail === "string" ? d.detail : d?.detail?.[0] ? `${d.detail[0].loc?.at(-1)}: ${d.detail[0].msg}` : "Something went wrong. Please try again.");
+    }
+    return opt.blob ? r.blob() : r.json();
+  }, []);
+  const api = useCallback<Ctx["api"]>((path, opt) => call(supabase, path, opt) as never, [supabase, call]);
+
+  const loadMe = useCallback(async (client: SupabaseClient) => {
+    const { data } = await client.auth.getSession();
+    if (!data.session) { setMe(null); setMfa(false); return; }
+    try { setMe(await call(client, "/me")); setMfa(false); setLoadError(""); }
+    catch (e) {
+      setMe(null);
+      if (e instanceof ApiError && e.message === "MFA_REQUIRED") setMfa(true);
+      else if (e instanceof ApiError && e.status === 401) await client.auth.signOut({ scope: "local" });
+      else setLoadError((e as Error).message);
+    }
+  }, [call]);
+
+  useEffect(() => {
+    const l = stored("lang", "en") === "bn" ? "bn" : "en"; _lang(l); document.documentElement.lang = l;
+    const d = stored("dark", "") === "1"; _dark(d); document.documentElement.classList.toggle("dark", d);
+    const c = stored("country", "BD"); if (COUNTRIES[c]) _country(c);
+    let stop = () => {};
+    (async () => {
+      try {
+        const cfg: Config = await call(null, "/public/config");
+        setConfig(cfg); setZone(cfg.timezone);
+        const client = createClient(cfg.supabase_url, cfg.supabase_key);
+        setSupabase(client);
+        await loadMe(client);
+        const sub = client.auth.onAuthStateChange((event) => {
+          // Supabase calls must not run inside this callback, so the work is deferred.
+          if (event === "SIGNED_OUT") { setMe(null); setMfa(false); }
+          else if (event === "SIGNED_IN" || event === "MFA_CHALLENGE_VERIFIED") setTimeout(() => loadMe(client), 0);
+        });
+        stop = () => sub.data.subscription.unsubscribe();
+      } catch (e) { setLoadError((e as Error).message); }
+      setReady(true);
+    })();
+    return () => stop();
+  }, [call, loadMe]);
+
+  const value = useMemo<Ctx>(() => {
+    const locale = lang === "bn" ? "bn-BD" : "en-GB";
+    return {
+      config, supabase, me, ready, mfaNeeded, loadError, lang, setLang, dark, setDark, country, setCountry, zone, setZone, api,
+      t: (s) => (lang === "bn" ? bn[s] ?? s : s), refresh: async () => { if (supabase) await loadMe(supabase); },
+      emergency: country === "BD" ? config?.clinic?.emergency_number || "999" : COUNTRIES[country].number,
+      fmt: (iso, style = "full") => new Intl.DateTimeFormat(locale, { timeZone: zone, ...(style === "time" ? { hour: "2-digit", minute: "2-digit", hour12: true }
+        : style === "date" ? { day: "numeric", month: "short", year: "numeric" } : style === "short" ? { day: "numeric", month: "short" }
+        : { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: true }) }).format(new Date(iso)),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config, supabase, me, ready, mfaNeeded, loadError, lang, dark, country, zone, api, loadMe]);
+  return <C.Provider value={value}>{children}</C.Provider>;
+}
+
+/** Loads data and reloads on demand. */
+export function useLoad<T = Row>(path: string | null, every = 0) {
+  const { api, ready } = useApp();
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(async () => {
+    if (!path || !ready) return;
+    try { setData(await api<T>(path)); setError(""); } catch (e) { setError((e as Error).message); }
+  }, [path, api, ready]);
+  useEffect(() => { load(); if (every) { const i = setInterval(load, every); return () => clearInterval(i); } }, [load, every]);
+  return { data, error, reload: load };
+}

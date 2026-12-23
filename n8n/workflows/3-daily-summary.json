@@ -1,0 +1,124 @@
+{
+  "id": "hmsDaily00000001",
+  "name": "HMS 3 - Daily clinic summary",
+  "nodes": [
+    {
+      "id": "note1",
+      "name": "Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        -240
+      ],
+      "parameters": {
+        "content": "## Daily clinic summary\nEvery morning at 8:00 clinic time, emails counts only to the administrators. No patient data.",
+        "width": 480,
+        "height": 130
+      }
+    },
+    {
+      "id": "s0",
+      "name": "Every day at 8 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -240,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s1",
+      "name": "Get clinic counts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "url": "http://api:8000/api/automation/n8n/summary",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "hmsHeaderAuth001",
+          "name": "HMS shared secret"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "s3",
+      "name": "Email summary",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "fromEmail": "clinic-sender@example.invalid",
+        "toEmail": "={{ $json.admin_emails }}",
+        "subject": "={{ $json.clinic }}: today at the clinic",
+        "emailFormat": "text",
+        "text": "=Visits today: {{ $json.visits_today }}\nOpen clinical cases: {{ $json.open_cases }}\nOpen staff tasks: {{ $json.open_tasks }}\nUndelivered notifications: {{ $json.undelivered }}\nKnowledge documents expiring within 14 days: {{ $json.documents_expiring }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "id": "hmsSmtp000000001",
+          "name": "HMS email (SMTP)"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every day at 8 AM": {
+      "main": [
+        [
+          {
+            "node": "Get clinic counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get clinic counts": {
+      "main": [
+        [
+          {
+            "node": "Email summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {}
+}

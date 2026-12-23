@@ -1,0 +1,106 @@
+# HealthCare AI. Production: docker compose up -d --build   (database and sign-in come from your Supabase project)
+# Local trial on one computer: see docker-compose.local.yml
+name: healthcare-ai
+
+x-backend: &backend
+  build: { context: ., dockerfile: backend/Dockerfile }
+  image: healthcare-ai-backend
+  env_file: .env
+  restart: unless-stopped
+  extra_hosts: ["host.docker.internal:host-gateway"]
+
+services:
+  migrate:
+    <<: *backend
+    command: python -m app.migrate
+    restart: "no"
+
+  api:
+    <<: *backend
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/api/public/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    <<: *backend
+    # One worker with the scheduler inside. If you ever run several workers, move beat to its own service.
+    command: celery -A app.worker worker --beat --concurrency 2 --loglevel info --schedule /tmp/celerybeat
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+
+  web:
+    build: ./frontend
+    image: healthcare-ai-web
+    restart: unless-stopped
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+
+  n8n:
+    # Off by default: n8n Cloud is used. Add --profile local-n8n to run it here again.
+    profiles: [local-n8n]
+    image: n8nio/n8n:3.6.8
+    restart: unless-stopped
+    entrypoint: ["sh", "/hms/start.sh"]
+    environment:
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      N8N_EDITOR_BASE_URL: ${N8N_EDITOR_BASE_URL:-http://localhost:5679}
+      N8N_WEBHOOK_URL: ${N8N_EDITOR_BASE_URL:-http://localhost:5679}
+      N8N_SECURE_COOKIE: ${N8N_SECURE_COOKIE:-false}
+      N8N_PROXY_HOPS: 1
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      GENERIC_TIMEZONE: ${CLINIC_TIMEZONE:-Asia/Dhaka}
+      TZ: ${CLINIC_TIMEZONE:-Asia/Dhaka}
+      # Delivered messages contain names and appointment times, so successful runs are not kept.
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
+      EXECUTIONS_DATA_MAX_AGE: 72
+      HMS_SECRET: ${N8N_SHARED_SECRET}
+      HMS_SMTP_HOST: ${SMTP_HOST}
+      HMS_SMTP_PORT: ${SMTP_PORT}
+      HMS_SMTP_USER: ${SMTP_USER}
+      HMS_SMTP_PASSWORD: ${SMTP_PASSWORD}
+      HMS_SMTP_FROM: ${SMTP_FROM}
+      HMS_SMS_URL: ${SMS_GATEWAY_URL:-}
+      HMS_SMS_TOKEN: ${SMS_GATEWAY_TOKEN:-}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./infra/n8n:/hms:ro
+      - ./n8n/workflows:/workflows:ro
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+      N8N_SITE_ADDRESS: ${N8N_HOST:-localhost}
+      SUPABASE_URL: ${SUPABASE_URL}
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./infra/caddy/common.caddy:/etc/caddy/common.caddy:ro
+      - caddy_data:/data
+    depends_on:
+      api: { condition: service_healthy }
+      web: { condition: service_started }
+
+  # docker compose run --rm backup          writes backups/<date>.dump
+  # docker compose run --rm backup restore /backups/<file>.dump     replaces the clinic data with that backup
+  backup:
+    image: postgres:17-alpine
+    profiles: [tools]
+    env_file: .env
+    entrypoint: ["sh", "/hms/backup.sh"]
+    volumes:
+      - ./infra/postgres/backup.sh:/hms/backup.sh:ro
+      - ./backups:/backups
+
+volumes: { n8n_data: {}, caddy_data: {} }

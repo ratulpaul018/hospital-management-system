@@ -1,0 +1,294 @@
+{
+  "project": "Hospital Management System",
+  "version": "hms-1-to-3-final",
+  "environment_placeholders": {
+    "SMTP_FROM_EMAIL": "noreply@clinic.example.com",
+    "SMS_GATEWAY_URL": "REPLACE_WITH_SMS_GATEWAY_URL",
+    "SMS_GATEWAY_TOKEN": "REPLACE_WITH_SMS_GATEWAY_TOKEN",
+    "BACKEND_CALLBACK_URL": "http://api:8000/api/notifications/callback",
+    "BACKEND_INTERNAL_URL": "http://api:8000",
+    "ADMIN_ALERT_EMAIL": "admin@clinic.example.com"
+  },
+  "workflows": [
+    {
+      "file": "1-deliver-notifications.json",
+      "workflow": {
+        "name": "Hospital Management System - HMS 1 Deliver notifications",
+        "nodes": [
+          {
+            "id": "webhook-trigger",
+            "name": "Notification Webhook",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 2,
+            "position": [240, 300],
+            "parameters": {
+              "httpMethod": "POST",
+              "path": "hms/deliver-notification",
+              "responseMode": "onReceived"
+            }
+          },
+          {
+            "id": "if-channel",
+            "name": "Is Email?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 2,
+            "position": [480, 300],
+            "parameters": {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-email",
+                    "leftValue": "={{ $json.body.channel }}",
+                    "rightValue": "email",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          },
+          {
+            "id": "send-email",
+            "name": "Send SMTP Email",
+            "type": "n8n-nodes-base.emailSend",
+            "typeVersion": 2.1,
+            "position": [740, 180],
+            "retryOnFail": true,
+            "maxTries": 3,
+            "waitBetweenTries": 5000,
+            "parameters": {
+              "fromEmail": "={{ $env.SMTP_FROM_EMAIL || 'noreply@clinic.example.com' }}",
+              "toEmail": "={{ $json.body.recipient }}",
+              "subject": "={{ $json.body.subject || 'Hospital Management System Notification' }}",
+              "emailFormat": "text",
+              "text": "={{ $json.body.message }}"
+            }
+          },
+          {
+            "id": "send-sms",
+            "name": "Send SMS Gateway",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [740, 420],
+            "retryOnFail": true,
+            "maxTries": 3,
+            "waitBetweenTries": 5000,
+            "parameters": {
+              "method": "POST",
+              "url": "={{ $env.SMS_GATEWAY_URL }}",
+              "sendHeaders": true,
+              "headerParameters": {
+                "parameters": [
+                  {
+                    "name": "Authorization",
+                    "value": "=Bearer {{ $env.SMS_GATEWAY_TOKEN }}"
+                  }
+                ]
+              },
+              "sendBody": true,
+              "contentType": "json",
+              "specifyBody": "json",
+              "jsonBody": "={{ JSON.stringify({ to: $('Notification Webhook').item.json.body.recipient, message: $('Notification Webhook').item.json.body.message, idempotency_key: $('Notification Webhook').item.json.body.idempotency_key }) }}"
+            }
+          },
+          {
+            "id": "callback-delivered",
+            "name": "Callback Delivered",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [1020, 300],
+            "parameters": {
+              "method": "POST",
+              "url": "={{ $env.BACKEND_CALLBACK_URL || 'http://api:8000/api/notifications/callback' }}",
+              "sendBody": true,
+              "contentType": "json",
+              "specifyBody": "json",
+              "jsonBody": "={{ JSON.stringify({ notification_id: $('Notification Webhook').item.json.body.notification_id, idempotency_key: $('Notification Webhook').item.json.body.idempotency_key, status: 'delivered' }) }}"
+            }
+          }
+        ],
+        "connections": {
+          "Notification Webhook": {
+            "main": [[{ "node": "Is Email?", "type": "main", "index": 0 }]]
+          },
+          "Is Email?": {
+            "main": [
+              [{ "node": "Send SMTP Email", "type": "main", "index": 0 }],
+              [{ "node": "Send SMS Gateway", "type": "main", "index": 0 }]
+            ]
+          },
+          "Send SMTP Email": {
+            "main": [[{ "node": "Callback Delivered", "type": "main", "index": 0 }]]
+          },
+          "Send SMS Gateway": {
+            "main": [[{ "node": "Callback Delivered", "type": "main", "index": 0 }]]
+          }
+        },
+        "settings": {
+          "executionOrder": "v1"
+        },
+        "active": false
+      }
+    },
+    {
+      "file": "2-undelivered-alert.json",
+      "workflow": {
+        "name": "Hospital Management System - HMS 2 Undelivered notification alert",
+        "nodes": [
+          {
+            "id": "cron-hourly",
+            "name": "Every 1 Hour",
+            "type": "n8n-nodes-base.scheduleTrigger",
+            "typeVersion": 1.2,
+            "position": [240, 300],
+            "parameters": {
+              "rule": {
+                "interval": [{ "field": "hours", "hoursInterval": 1 }]
+              }
+            }
+          },
+          {
+            "id": "fetch-undelivered",
+            "name": "Fetch Undelivered Stats",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [480, 300],
+            "parameters": {
+              "method": "GET",
+              "url": "={{ $env.BACKEND_INTERNAL_URL || 'http://api:8000' }}/api/notifications/undelivered-summary"
+            }
+          },
+          {
+            "id": "if-has-failures",
+            "name": "Failed/Pending > 0?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 2,
+            "position": [720, 300],
+            "parameters": {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-count",
+                    "leftValue": "={{ Number($json.count || 0) }}",
+                    "rightValue": 0,
+                    "operator": {
+                      "type": "number",
+                      "operation": "gt"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          },
+          {
+            "id": "email-admin-alert",
+            "name": "Alert Admins",
+            "type": "n8n-nodes-base.emailSend",
+            "typeVersion": 2.1,
+            "position": [980, 260],
+            "parameters": {
+              "fromEmail": "={{ $env.SMTP_FROM_EMAIL || 'noreply@clinic.example.com' }}",
+              "toEmail": "={{ $env.ADMIN_ALERT_EMAIL || 'admin@clinic.example.com' }}",
+              "subject": "Hospital Management System Alert: Undelivered Notifications Detected",
+              "emailFormat": "text",
+              "text": "=There are {{ $('Fetch Undelivered Stats').item.json.count }} failed/pending notifications. Check Automation > Retry."
+            }
+          }
+        ],
+        "connections": {
+          "Every 1 Hour": {
+            "main": [[{ "node": "Fetch Undelivered Stats", "type": "main", "index": 0 }]]
+          },
+          "Fetch Undelivered Stats": {
+            "main": [[{ "node": "Failed/Pending > 0?", "type": "main", "index": 0 }]]
+          },
+          "Failed/Pending > 0?": {
+            "main": [[{ "node": "Alert Admins", "type": "main", "index": 0 }], []]
+          }
+        },
+        "settings": {
+          "executionOrder": "v1"
+        },
+        "active": false
+      }
+    },
+    {
+      "file": "3-daily-summary.json",
+      "workflow": {
+        "name": "Hospital Management System - HMS 3 Daily clinic summary",
+        "nodes": [
+          {
+            "id": "cron-daily-8am",
+            "name": "Daily at 08:00",
+            "type": "n8n-nodes-base.scheduleTrigger",
+            "typeVersion": 1.2,
+            "position": [240, 300],
+            "parameters": {
+              "rule": {
+                "interval": [
+                  {
+                    "field": "cronExpression",
+                    "expression": "0 8 * * *"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "fetch-daily-metrics",
+            "name": "Fetch Daily Counts (No PII)",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [480, 300],
+            "parameters": {
+              "method": "GET",
+              "url": "={{ $env.BACKEND_INTERNAL_URL || 'http://api:8000' }}/api/metrics/daily-summary"
+            }
+          },
+          {
+            "id": "send-summary-email",
+            "name": "Send Morning Summary",
+            "type": "n8n-nodes-base.emailSend",
+            "typeVersion": 2.1,
+            "position": [740, 300],
+            "parameters": {
+              "fromEmail": "={{ $env.SMTP_FROM_EMAIL || 'noreply@clinic.example.com' }}",
+              "toEmail": "={{ $env.ADMIN_ALERT_EMAIL || 'admin@clinic.example.com' }}",
+              "subject": "Hospital Management System - Daily Clinic Summary (No PII)",
+              "emailFormat": "text",
+              "text": "=Appointments: {{ $json.appointments_total ?? 0 }}\nCompleted visits: {{ $json.completed_visits ?? 0 }}\nEscalations: {{ $json.escalations ?? 0 }}\nUndelivered notifications: {{ $json.undelivered ?? 0 }}"
+            }
+          }
+        ],
+        "connections": {
+          "Daily at 08:00": {
+            "main": [[{ "node": "Fetch Daily Counts (No PII)", "type": "main", "index": 0 }]]
+          },
+          "Fetch Daily Counts (No PII)": {
+            "main": [[{ "node": "Send Morning Summary", "type": "main", "index": 0 }]]
+          }
+        },
+        "settings": {
+          "executionOrder": "v1"
+        },
+        "active": false
+      }
+    }
+  ]
+}
