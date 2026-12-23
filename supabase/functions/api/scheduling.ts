@@ -1,0 +1,102 @@
+/** Slots, booking and status changes. Every availability answer in the product comes from here. */
+import type { User } from "./auth.ts";
+import { audit } from "./audit.ts";
+import { config } from "./config.ts";
+import { one, type Row, type Tx } from "./db.ts";
+import { ApiError } from "./errors.ts";
+import { notifyPatient } from "./notify.ts";
+
+const NEXT: Record<string, string[]> = {
+  confirmed: ["checked_in", "cancelled", "no_show"],
+  checked_in: ["in_consultation", "completed", "cancelled"],
+  in_consultation: ["completed"],
+};
+
+const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: config.timezone, year: "numeric", month: "2-digit", day: "2-digit" });
+const whenFormat = new Intl.DateTimeFormat("en-US", { timeZone: config.timezone, weekday: "short", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true });
+const parts = (format: Intl.DateTimeFormat, at: Date) => Object.fromEntries(format.formatToParts(at).map((p) => [p.type, p.value]));
+
+/** The clinic's calendar day, as "2026-12-23". */
+export function clinicDay(at = new Date()): string {
+  const p = parts(dayFormat, at);
+  return `${p.year}-${p.month}-${p.day}`;
+}
+export function addDays(day: string, days: number): string {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+/** "Wed 23 Dec 2026, 10:00 AM" */
+export function whenText(at: Date): string {
+  const p = parts(whenFormat, at);
+  return `${p.weekday} ${p.day} ${p.month} ${p.year}, ${p.hour}:${p.minute} ${p.dayPeriod}`;
+}
+/** "23 Dec 2026" */
+export function dayText(day: string): string {
+  const p = parts(new Intl.DateTimeFormat("en-US", { timeZone: "UTC", day: "2-digit", month: "short", year: "numeric" }), new Date(`${day}T00:00:00Z`));
+  return `${p.day} ${p.month} ${p.year}`;
+}
+
+export async function slots(tx: Tx, doctorId: string, start: string, days = 1): Promise<Date[]> {
+  return (await tx`select t from free_slots(${doctorId}, ${start}, ${days}, ${config.timezone}) t`).map((r) => r.t);
+}
+
+/** The first week, of the next three, that has free times. */
+export async function nextFreeWeek(tx: Tx, doctorId: string): Promise<Date[]> {
+  for (let week = 0; week < 3; week++) {
+    const found = await slots(tx, doctorId, addDays(clinicDay(), 7 * week), 7);
+    if (found.length) return found;
+  }
+  return [];
+}
+
+async function notifyAbout(tx: Tx, appointmentId: string, event: string, suffix = "") {
+  const a = await one(tx`select a.*, d.full_name as doctor from appointments a join doctors d on d.id = a.doctor_id where a.id = ${appointmentId}`);
+  await notifyPatient(tx, a.patient_id, event, `${event}:${appointmentId}${suffix}`, { doctor: a.doctor, when: whenText(a.starts_at), serial: a.serial_no });
+}
+
+/** Locks the doctor's day, re-checks the slot, then writes. The exclusion constraint is the final guard. */
+async function writeSlot(tx: Tx, doctorId: string, startsAt: Date, save: (tx: Tx, end: Date, serial: number) => Promise<Row>): Promise<Row> {
+  const day = clinicDay(startsAt);
+  await tx`select pg_advisory_xact_lock(hashtextextended(${`${doctorId}:${day}`}, 0))`;
+  if (!(await slots(tx, doctorId, day)).some((t) => t.getTime() === startsAt.getTime())) {
+    throw new ApiError(409, "That time is no longer available. Please choose another.");
+  }
+  const { serial, minutes } = await one(tx`
+    select (select coalesce(max(serial_no), 0) + 1 from appointments where doctor_id = ${doctorId}
+              and (starts_at at time zone ${config.timezone})::date = ${day}::date) as serial,
+           (select consultation_minutes from doctors where id = ${doctorId}) as minutes`);
+  try {
+    return await tx.savepoint((inner) => save(inner as Tx, new Date(startsAt.getTime() + minutes * 60_000), serial)) as Row;
+  } catch (ex) {
+    if ((ex as { code?: string }).code === "23P01") throw new ApiError(409, "That time overlaps another appointment. Please choose another.");
+    throw ex;
+  }
+}
+
+export async function book(tx: Tx, user: User, patientId: string, doctorId: string, startsAt: Date, visitType = "Consultation", source = "web"): Promise<Row> {
+  const appt = await writeSlot(tx, doctorId, startsAt, (inner, end, serial) => one(inner`
+    insert into appointments (patient_id, doctor_id, starts_at, ends_at, visit_type, serial_no, source, created_by)
+    values (${patientId}, ${doctorId}, ${startsAt}, ${end}, ${visitType}, ${serial}, ${source}, ${user.id}) returning id, starts_at, serial_no, status`));
+  await audit(tx, user, "appointment.booked", "appointment", appt.id, { source });
+  await notifyAbout(tx, appt.id, "appointment_confirmed");
+  return appt;
+}
+
+export async function reschedule(tx: Tx, user: User, appt: Row, startsAt: Date): Promise<Row> {
+  if (appt.status !== "confirmed") throw new ApiError(409, "Only confirmed appointments can be moved.");
+  const moved = await writeSlot(tx, appt.doctor_id, startsAt, (inner, end, serial) => one(inner`
+    update appointments set starts_at = ${startsAt}, ends_at = ${end}, serial_no = ${serial}, updated_at = now()
+    where id = ${appt.id} and status = 'confirmed' returning id, starts_at, serial_no, status`));
+  if (!moved) throw new ApiError(409, "This appointment has just changed. Refresh and try again.");
+  await audit(tx, user, "appointment.rescheduled", "appointment", appt.id);
+  await notifyAbout(tx, appt.id, "appointment_confirmed", `:${Math.floor(startsAt.getTime() / 1000)}`);
+  return moved;
+}
+
+export async function setStatus(tx: Tx, user: User, appointmentId: string, status: string): Promise<void> {
+  const appt = await one(tx`select status from appointments where id::text = ${appointmentId} for update`);
+  if (!appt) throw new ApiError(404, "Appointment not found");
+  if (!NEXT[appt.status]?.includes(status)) throw new ApiError(409, `Cannot change ${appt.status} to ${status}.`);
+  await tx`update appointments set status = ${status}, updated_at = now() where id::text = ${appointmentId}`;
+  await audit(tx, user, `appointment.${status}`, "appointment", appointmentId);
+  if (status === "cancelled") await notifyAbout(tx, appointmentId, "appointment_cancelled");
+}

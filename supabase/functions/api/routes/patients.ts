@@ -1,0 +1,141 @@
+/** Patient lists, medical records, documents and intake forms. */
+import { Hono } from "hono";
+import { z } from "zod";
+import { audit } from "../audit.ts";
+import { ownPatient, patientAccess } from "../auth.ts";
+import { dec, decBytes, decJson, encBytes, encJson } from "../crypto.ts";
+import { one } from "../db.ts";
+import { ApiError } from "../errors.ts";
+import { bytesValue, documentBytes, fileType, readFile, readForm } from "../files.ts";
+import { endpoint, parse } from "../http.ts";
+import { notifyStaff } from "../notify.ts";
+import { check } from "../safety.ts";
+import { whenText } from "../scheduling.ts";
+
+export const patients = new Hono();
+
+endpoint(patients, "GET", "/patients", { access: ["doctor", "nurse", "receptionist", "admin"] }, ({ tx, user, c }) => {
+  const like = `%${(c.req.query("q") ?? "").trim()}%`;
+  return tx`select p.id, p.full_name, p.date_of_birth, p.sex, p.phone, p.identity_verified_at, p.possible_duplicate_of,
+      (select max(starts_at) from appointments a where a.patient_id = p.id and a.status = 'completed') as last_visit
+    from patients p where (p.full_name ilike ${like} or p.phone like ${like})
+      ${user.role === "doctor" ? tx`and exists (select 1 from appointments a where a.patient_id = p.id and a.doctor_id = ${user.doctor_id})` : tx``}
+    order by p.full_name limit 100`;
+});
+
+const NewPatient = z.object({
+  full_name: z.string().min(2).max(120), date_of_birth: z.iso.date(), sex: z.enum(["female", "male", "other"]),
+  phone: z.string().regex(/^\+?[0-9]{8,15}$/, "Enter a valid mobile number"), email: z.string().max(200).default(""), messaging: z.boolean().default(false),
+});
+endpoint(patients, "POST", "/patients", { access: ["receptionist", "nurse", "admin"], body: NewPatient, status: 201 }, async ({ tx, user, body: b }) => {
+  const twin = await one(tx`select id from patients where phone = ${b.phone} or (lower(full_name) = lower(${b.full_name}) and date_of_birth = ${b.date_of_birth}) limit 1`);
+  const p = await one(tx`insert into patients (full_name, date_of_birth, sex, phone, email, possible_duplicate_of)
+    values (${b.full_name}, ${b.date_of_birth}, ${b.sex}, ${b.phone}, ${b.email || null}, ${twin?.id ?? null}) returning id`);
+  await tx`insert into consents (patient_id, kind, granted, policy_version) values (${p.id}, 'messaging', ${b.messaging}, 'front_desk')`;
+  await audit(tx, user, "patient.created", "patient", p.id);
+  return { id: p.id, possible_duplicate: !!twin };
+});
+
+endpoint(patients, "POST", "/patients/:id/verify-identity", { access: ["receptionist", "nurse"] }, async ({ tx, user, id }) => {
+  await tx`update patients set identity_verified_at = now(), identity_method = 'in_person' where id::text = ${id}`;
+  await audit(tx, user, "identity.verified_in_person", "patient", id);
+  return { ok: true };
+});
+
+endpoint(patients, "GET", "/patients/:id", { access: "signed-in" }, async ({ tx, user, id }) => {
+  const patient = await one(tx`select * from patients where id::text = ${id}`);
+  if (!patient) throw new ApiError(404, "Patient not found");
+  await patientAccess(tx, user, id, false);
+  const mayReadClinical = await patientAccess(tx, user, id, true).then(() => true, (ex) => { if (ex instanceof ApiError) return false; throw ex; });
+  const basic = {
+    patient, clinical_access: mayReadClinical,
+    appointments: await tx`select a.id, a.starts_at, a.status, a.visit_type, d.full_name as doctor
+      from appointments a join doctors d on d.id = a.doctor_id where a.patient_id = ${patient.id} order by a.starts_at desc limit 50`,
+  };
+  if (!mayReadClinical) return basic;
+
+  const staff = user.role !== "patient"; // patients see signed prescriptions and shared files only, never the doctor's notes
+  const consultations = staff ? await tx`select c.id, c.notes_enc, c.created_at, c.appointment_id, d.full_name as doctor
+    from consultations c join doctors d on d.id = c.doctor_id where c.patient_id = ${patient.id} order by c.created_at desc` : [];
+  const prescriptions = await tx`select x.id, x.status, x.content_enc, x.signed_at, x.created_at, d.full_name as doctor, d.qualifications
+    from prescriptions x join doctors d on d.id = x.doctor_id where x.patient_id = ${patient.id} ${staff ? tx`` : tx`and x.status = 'signed'`} order by x.created_at desc`;
+  const documents = await tx`select id, kind, title, filename, mime, size_bytes, shared_with_patient, viewed_at, created_at from documents
+    where patient_id = ${patient.id} ${staff ? tx`` : tx`and shared_with_patient`} order by created_at desc`;
+  const followUps = await tx`select f.id, f.due_date, f.status, f.note_enc, d.full_name as doctor
+    from follow_ups f join doctors d on d.id = f.doctor_id where f.patient_id = ${patient.id} order by f.due_date desc`;
+  const intake = await tx`select id, status, answers_enc, needs_attention, created_at, reviewed_at from intake_forms where patient_id = ${patient.id} order by created_at desc limit 10`;
+  await audit(tx, user, "record.viewed", "patient", patient.id);
+  return {
+    ...basic, documents,
+    consultations: await Promise.all(consultations.map(async ({ notes_enc, ...x }) => ({ ...x, notes: await dec(notes_enc) }))),
+    prescriptions: await Promise.all(prescriptions.map(async ({ content_enc, ...x }) => ({ ...x, ...await decJson(content_enc) }))),
+    follow_ups: await Promise.all(followUps.map(async ({ note_enc, ...x }) => ({ ...x, note: await dec(note_enc) }))),
+    intake: await Promise.all(intake.map(async ({ answers_enc, ...x }) => ({ ...x, answers: await decJson(answers_enc) }))),
+  };
+});
+
+const Upload = z.object({ title: z.string().min(2).max(120), kind: z.enum(["lab_report", "imaging", "referral", "other"]).default("lab_report"), share: z.stringbool().default(false) });
+endpoint(patients, "POST", "/patients/:id/documents", { access: ["doctor", "nurse"], status: 201 }, async ({ tx, user, id, c }) => {
+  await patientAccess(tx, user, id, true);
+  const form = await readForm(c);
+  const { title, kind, share } = await parse(Upload, { title: form.get("title"), kind: form.get("kind") ?? undefined, share: form.get("share") ?? undefined });
+  const file = await readFile(form);
+  if (!file) throw new ApiError(422, "Choose a file.");
+  const mime = fileType(file.data);
+  if (!mime) throw new ApiError(415, "Only PDF, PNG and JPEG files are accepted.");
+  const d = await one(tx`insert into documents (patient_id, kind, title, filename, mime, size_bytes, content_enc, shared_with_patient, uploaded_by)
+    values (${id}, ${kind}, ${title}, ${file.name}, ${mime}, ${file.data.length}, ${bytesValue(tx, await encBytes(file.data))}, ${share}, ${user.id}) returning id`);
+  await audit(tx, user, "document.uploaded", "document", d.id, { shared: share });
+  return d;
+});
+
+endpoint(patients, "POST", "/documents/:id/share", { access: ["doctor", "nurse"] }, async ({ tx, user, id }) => {
+  const d = await one(tx`select id, patient_id from documents where id::text = ${id}`);
+  if (!d) throw new ApiError(404, "Document not found");
+  await patientAccess(tx, user, d.patient_id, true);
+  await tx`update documents set shared_with_patient = true where id = ${d.id}`;
+  await audit(tx, user, "document.shared", "document", d.id);
+  return { ok: true };
+});
+
+endpoint(patients, "GET", "/documents/:id", { access: "signed-in" }, async ({ tx, user, id }) => {
+  const d = await one(tx`select id, patient_id, filename, mime, shared_with_patient from documents where id::text = ${id}`);
+  if (!d || (user.role === "patient" && !d.shared_with_patient)) throw new ApiError(404, "Document not found");
+  await patientAccess(tx, user, d.patient_id, true);
+  const content = await decBytes(await documentBytes(tx, d.id));
+  if (user.role === "patient") await tx`update documents set viewed_at = coalesce(viewed_at, now()) where id = ${d.id}`;
+  await audit(tx, user, "document.opened", "document", d.id);
+  return new Response(content, { headers: { "Content-Type": d.mime, "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(d.filename)}` } });
+});
+
+const Intake = z.object({
+  reason: z.string().min(3).max(2000), duration: z.string().max(200).default(""), conditions: z.string().max(2000).default(""),
+  medicines: z.string().max(2000).default(""), allergies: z.string().max(1000).default(""), surgeries: z.string().max(1000).default(""),
+  pregnant: z.enum(["yes", "no", "not_applicable", "prefer_not_to_say"]).default("not_applicable"), confirmed: z.literal(true),
+});
+endpoint(patients, "POST", "/intake", { access: ["patient"], body: Intake, status: 201 }, async ({ tx, user, body }) => {
+  const patientId = ownPatient(user), { confirmed: _, ...answers } = body;
+  const v = check(Object.values(answers).join(" . ")), emergency = v.level === "emergency";
+  const f = await one(tx`insert into intake_forms (patient_id, answers_enc, needs_attention) values (${patientId}, ${await encJson(answers)}, ${emergency}) returning id`);
+  if (emergency) {
+    const opened = await one(tx`insert into escalations (patient_id, urgency, detected_by, matched, summary_enc, sla_due_at)
+      values (${patientId}, 'emergency', 'rules', ${v.matched}, ${await encJson({ messages: [`From intake form: ${body.reason}`] })}, now() + interval '5 minutes') returning id, ref, sla_due_at`);
+    await notifyStaff(tx, ["doctor", "nurse"], "escalation_alert", `esc:${opened.id}:emergency`, { ref: opened.ref, urgency: "emergency", when: whenText(opened.sla_due_at) });
+  }
+  await audit(tx, user, "intake.submitted", "intake_form", f.id);
+  return { id: f.id, emergency };
+});
+
+endpoint(patients, "GET", "/intake/queue", { access: ["nurse", "doctor"] }, ({ tx, user }) =>
+  tx`select f.id, f.patient_id, p.full_name, f.needs_attention, f.created_at from intake_forms f join patients p on p.id = f.patient_id
+    where f.status = 'submitted' ${user.role === "doctor" ? tx`and exists (select 1 from appointments a where a.patient_id = f.patient_id and a.doctor_id = ${user.doctor_id})` : tx``}
+    order by f.needs_attention desc, f.created_at`);
+
+endpoint(patients, "POST", "/intake/:id/review", { access: ["nurse", "doctor"] }, async ({ tx, user, id }) => {
+  const f = await one(tx`select id, patient_id from intake_forms where id::text = ${id}`);
+  if (!f) throw new ApiError(404, "Form not found");
+  await patientAccess(tx, user, f.patient_id, true);
+  await tx`update intake_forms set status = 'reviewed', reviewed_by = ${user.id}, reviewed_at = now() where id = ${f.id}`;
+  await audit(tx, user, "intake.reviewed", "intake_form", f.id);
+  return { ok: true };
+});

@@ -1,0 +1,111 @@
+/** Doctor-only work: consultation notes, prescriptions and follow-ups. */
+import { Hono } from "hono";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { audit } from "../audit.ts";
+import type { User } from "../auth.ts";
+import { dec, decJson, enc, encJson } from "../crypto.ts";
+import { one, type Row, type Tx } from "../db.ts";
+import { ApiError } from "../errors.ts";
+import { type Call, endpoint } from "../http.ts";
+import { addDays, clinicDay, setStatus } from "../scheduling.ts";
+
+export const clinical = new Hono();
+
+/** Like endpoint(), but only for a doctor whose login is linked to a doctor profile. */
+function doctorEndpoint<S extends z.ZodType = z.ZodUndefined>(method: "GET" | "POST" | "PUT", path: string, options: { body?: S; status?: 201 }, handler: (call: Call<z.output<S>>) => Promise<unknown>) {
+  endpoint(clinical, method, path, { access: ["doctor"], ...options }, (call: Call<z.output<S>>) => {
+    if (!call.user.doctor_id) throw new ApiError(403, "Your account is not linked to a doctor profile. Ask an administrator.");
+    return handler(call);
+  });
+}
+
+async function myVisit(tx: Tx, user: User, id: string): Promise<Row> {
+  const a = await one(tx`select a.*, p.full_name as patient, p.date_of_birth, p.sex from appointments a join patients p on p.id = a.patient_id
+    where a.id::text = ${id} and a.doctor_id = ${user.doctor_id}`);
+  if (!a) throw new ApiError(404, "Visit not found");
+  return a;
+}
+
+doctorEndpoint("GET", "/clinical/visits/:id", {}, async ({ tx, user, id }) => {
+  const visit = await myVisit(tx, user, id);
+  const c = await one(tx`select id, notes_enc from consultations where appointment_id = ${visit.id}`);
+  const prescriptions = c ? await tx`select id, status, content_enc, signed_at from prescriptions where consultation_id = ${c.id} order by created_at desc` : [];
+  await audit(tx, user, "visit.opened", "appointment", visit.id);
+  return {
+    visit, consultation: c ? { id: c.id, notes: await dec(c.notes_enc) } : null,
+    prescriptions: await Promise.all(prescriptions.map(async ({ content_enc, ...x }) => ({ ...x, ...await decJson(content_enc) }))),
+  };
+});
+
+doctorEndpoint("PUT", "/clinical/visits/:id/notes", { body: z.object({ notes: z.string().min(1).max(20_000) }) }, async ({ tx, user, id, body }) => {
+  const a = await myVisit(tx, user, id);
+  if (!["checked_in", "in_consultation", "completed"].includes(a.status)) throw new ApiError(409, "Check the patient in before writing notes.");
+  const c = await one(tx`insert into consultations (appointment_id, patient_id, doctor_id, notes_enc) values (${a.id}, ${a.patient_id}, ${user.doctor_id}, ${await enc(body.notes)})
+    on conflict (appointment_id) do update set notes_enc = excluded.notes_enc, updated_at = now() returning id`);
+  if (a.status === "checked_in") await setStatus(tx, user, a.id, "in_consultation");
+  await audit(tx, user, "consultation.saved", "consultation", c.id);
+  return c;
+});
+
+const Prescription = z.object({
+  items: z.array(z.object({
+    medicine: z.string().min(1).max(200), dose: z.string().min(1).max(100), frequency: z.string().min(1).max(100),
+    duration: z.string().min(1).max(100), instructions: z.string().max(300).default(""),
+  })).min(1).max(30),
+  advice: z.string().max(3000).default(""),
+});
+doctorEndpoint("POST", "/clinical/visits/:id/prescriptions", { body: Prescription, status: 201 }, async ({ tx, user, id, body }) => {
+  const a = await myVisit(tx, user, id);
+  const c = await one(tx`select id from consultations where appointment_id = ${a.id}`);
+  if (!c) throw new ApiError(409, "Save the consultation notes first.");
+  await tx`delete from prescriptions where consultation_id = ${c.id} and status = 'draft'`;
+  const x = await one(tx`insert into prescriptions (consultation_id, patient_id, doctor_id, content_enc) values (${c.id}, ${a.patient_id}, ${user.doctor_id}, ${await encJson(body)}) returning id`);
+  await audit(tx, user, "prescription.drafted", "prescription", x.id);
+  return x;
+});
+
+async function myPrescription(tx: Tx, user: User, id: string): Promise<Row> {
+  const x = await one(tx`select * from prescriptions where id::text = ${id} and doctor_id = ${user.doctor_id} for update`);
+  if (!x) throw new ApiError(404, "Prescription not found");
+  return x;
+}
+
+doctorEndpoint("POST", "/clinical/prescriptions/:id/sign", {}, async ({ tx, user, id }) => {
+  const x = await myPrescription(tx, user, id);
+  if (x.status !== "draft") throw new ApiError(409, "This prescription is already signed.");
+  const sha256 = createHash("sha256").update(await dec(x.content_enc)).digest("hex");
+  await tx`update prescriptions set status = 'signed', signed_at = now(), signed_by = ${user.id}, content_sha256 = ${sha256} where id = ${x.id}`;
+  await audit(tx, user, "prescription.signed", "prescription", x.id, { sha256 });
+  return { ok: true };
+});
+
+doctorEndpoint("POST", "/clinical/prescriptions/:id/void", {}, async ({ tx, user, id }) => {
+  const x = await myPrescription(tx, user, id);
+  if (x.status !== "signed") throw new ApiError(409, "Only a signed prescription can be voided.");
+  await tx`update prescriptions set status = 'void' where id = ${x.id}`;
+  await audit(tx, user, "prescription.voided", "prescription", x.id);
+  return { ok: true };
+});
+
+doctorEndpoint("POST", "/clinical/visits/:id/follow-ups", { body: z.object({ due_date: z.iso.date(), note: z.string().max(1000).default("") }), status: 201 }, async ({ tx, user, id, body }) => {
+  const a = await myVisit(tx, user, id), today = clinicDay();
+  if (body.due_date < today || body.due_date > addDays(today, 730)) throw new ApiError(422, "Choose a date in the next two years.");
+  const f = await one(tx`insert into follow_ups (patient_id, doctor_id, appointment_id, due_date, note_enc)
+    values (${a.patient_id}, ${user.doctor_id}, ${a.id}, ${body.due_date}, ${body.note ? await enc(body.note) : ""}) returning id`);
+  await audit(tx, user, "follow_up.created", "follow_up", f.id);
+  return f;
+});
+
+doctorEndpoint("GET", "/clinical/follow-ups", {}, async ({ tx, user }) => {
+  const list = await tx`select f.id, f.patient_id, f.due_date, f.note_enc, p.full_name as patient from follow_ups f
+    join patients p on p.id = f.patient_id where f.doctor_id = ${user.doctor_id} and f.status = 'pending' order by f.due_date limit 100`;
+  return await Promise.all(list.map(async ({ note_enc, ...f }) => ({ ...f, note: await dec(note_enc) })));
+});
+
+doctorEndpoint("POST", "/clinical/follow-ups/:id/done", {}, async ({ tx, user, id }) => {
+  const r = await tx`update follow_ups set status = 'done' where id::text = ${id} and doctor_id = ${user.doctor_id}`;
+  if (!r.count) throw new ApiError(404, "Follow-up not found");
+  await audit(tx, user, "follow_up.done", "follow_up", id);
+  return { ok: true };
+});

@@ -1,0 +1,13 @@
+{
+  "name": "hospital-management-system", "private": true,
+  "scripts": {
+    "start": "supabase start",
+    "stop": "supabase stop",
+    "seed": "deno run -A --env-file=supabase/functions/.env --config supabase/functions/api/deno.json supabase/demo/seed.ts",
+    "deploy": "node scripts/deploy.mjs",
+    "check": "deno check --config supabase/functions/api/deno.json supabase/functions/api/index.ts supabase/demo/seed.ts supabase/tests/*.ts",
+    "test:safety": "deno test -A --config supabase/functions/api/deno.json supabase/tests/safety_test.ts",
+    "test:api": "deno test -A --env-file=supabase/functions/.env --config supabase/functions/api/deno.json supabase/tests/api_test.ts"
+  },
+  "devDependencies": { "deno": "2.9.10", "supabase": "3.8.0" }
+}

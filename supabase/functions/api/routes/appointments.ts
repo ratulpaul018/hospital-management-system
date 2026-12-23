@@ -1,0 +1,59 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { ownPatient, type User } from "../auth.ts";
+import { config } from "../config.ts";
+import { one, type Row, type Tx } from "../db.ts";
+import { ApiError } from "../errors.ts";
+import { endpoint, parse } from "../http.ts";
+import { addDays, book, clinicDay, reschedule, setStatus } from "../scheduling.ts";
+
+export const appointments = new Hono();
+
+const Instant = z.iso.datetime({ offset: true }).transform((s) => new Date(s));
+
+async function owned(tx: Tx, user: User, id: string): Promise<Row> {
+  const a = await one(tx`select * from appointments where id::text = ${id}`);
+  if (!a || user.role === "auditor" || (user.role === "patient" && a.patient_id !== user.patient_id) || (user.role === "doctor" && a.doctor_id !== user.doctor_id)) {
+    throw new ApiError(404, "Appointment not found");
+  }
+  return a;
+}
+
+const Range = z.object({ start: z.iso.date().optional(), end: z.iso.date().optional() });
+endpoint(appointments, "GET", "/appointments", { access: ["patient", "doctor", "receptionist", "nurse", "admin"] }, async ({ tx, user, c }) => {
+  const list = tx`select a.id, a.patient_id, a.doctor_id, a.starts_at, a.ends_at, a.visit_type, a.status, a.serial_no, a.source,
+    p.full_name as patient, p.phone, p.identity_verified_at is not null as verified, d.full_name as doctor, s.name as specialty, s.name_bn as specialty_bn,
+    exists (select 1 from reviews r where r.appointment_id = a.id) as reviewed
+    from appointments a join patients p on p.id = a.patient_id join doctors d on d.id = a.doctor_id join specialties s on s.id = d.specialty_id`;
+  if (user.role === "patient") return user.patient_id ? await tx`${list} where a.patient_id = ${user.patient_id} order by a.starts_at desc limit 200` : [];
+  const { start = clinicDay(), end } = await parse(Range, c.req.query());
+  const zone = config.timezone, after = addDays(end ?? start, 1);
+  return await tx`${list} where a.starts_at >= ${start}::date::timestamp at time zone ${zone} and a.starts_at < ${after}::date::timestamp at time zone ${zone}
+    ${user.role === "doctor" ? tx`and a.doctor_id = ${user.doctor_id}` : tx``} order by a.starts_at limit 1000`;
+});
+
+const Booking = z.object({ doctor_id: z.string(), starts_at: Instant, visit_type: z.enum(["Consultation", "Follow-up", "Review"]).default("Consultation"), patient_id: z.string().nullish() });
+endpoint(appointments, "POST", "/appointments", { access: ["patient", "receptionist", "nurse", "admin"], body: Booking, status: 201 }, async ({ tx, user, body: b }) => {
+  if (user.role === "patient") return await book(tx, user, ownPatient(user), b.doctor_id, b.starts_at, b.visit_type, "web");
+  if (!b.patient_id || !await one(tx`select 1 from patients where id::text = ${b.patient_id}`)) throw new ApiError(422, "Choose a patient.");
+  return await book(tx, user, b.patient_id, b.doctor_id, b.starts_at, b.visit_type, "front_desk");
+});
+
+endpoint(appointments, "POST", "/appointments/:id/reschedule", { access: "signed-in", body: z.object({ starts_at: Instant }) }, async ({ tx, user, id, body }) =>
+  await reschedule(tx, user, await owned(tx, user, id), body.starts_at));
+
+const Status = z.object({ status: z.enum(["checked_in", "in_consultation", "completed", "cancelled", "no_show"]) });
+endpoint(appointments, "POST", "/appointments/:id/status", { access: "signed-in", body: Status }, async ({ tx, user, id, body }) => {
+  await owned(tx, user, id);
+  if (user.role === "patient" && body.status !== "cancelled") throw new ApiError(403, "Your role does not allow this action.");
+  if (user.role === "receptionist" && ["in_consultation", "completed"].includes(body.status)) throw new ApiError(403, "Only clinical staff can do this.");
+  await setStatus(tx, user, id, body.status);
+  return { ok: true };
+});
+
+endpoint(appointments, "POST", "/appointments/:id/review", { access: ["patient"], body: z.object({ rating: z.number().int().min(1).max(5) }) }, async ({ tx, user, id, body }) => {
+  const a = await owned(tx, user, id);
+  if (a.status !== "completed") throw new ApiError(409, "You can rate a visit after it is completed.");
+  await tx`insert into reviews (appointment_id, doctor_id, rating) values (${a.id}, ${a.doctor_id}, ${body.rating}) on conflict (appointment_id) do update set rating = excluded.rating`;
+  return { ok: true };
+});
