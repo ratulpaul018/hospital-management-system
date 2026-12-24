@@ -2,16 +2,24 @@
 @custom-variant dark (&:where(.dark, .dark *));
 @theme inline {
   --color-page: var(--page); --color-card: var(--card); --color-line: var(--line); --color-ink: var(--ink); --color-soft: var(--soft);
-  --color-mint: var(--mint); --color-ok: var(--ok); --color-okbg: var(--okbg); --color-warn: var(--warn); --color-warnbg: var(--warnbg); --color-bad: var(--bad); --color-badbg: var(--badbg);
-  --color-link: var(--link); --color-brand: #2563eb; --color-teal: #14b8a6; --color-navy: #102a43;
+  --color-mint: var(--mint); --color-leaf: var(--leaf); --color-ok: var(--ok); --color-okbg: var(--okbg); --color-warn: var(--warn); --color-warnbg: var(--warnbg); --color-warnline: var(--warnline); --color-bad: var(--bad); --color-badbg: var(--badbg);
+  --color-link: var(--link); --color-brand: var(--brand); --color-teal: #2dd4bf; --color-emerald: #34d399;
   --font-sans: Arial, Helvetica, "Noto Sans Bengali", "Nirmala UI", "Vrinda", sans-serif;
+  --shadow-card: 0 4px 0 var(--shade);
 }
-:root { --page:#f4f8fd; --card:#fff; --line:#d9e4ee; --ink:#102a43; --soft:#5b7288; --mint:#e6f4f5; --ok:#0b7a6e; --okbg:#dcf6ec; --warn:#8a5300; --warnbg:#fff1d9; --bad:#b42318; --badbg:#fee9e7; --link:#1d55d8; color-scheme: light; }
-.dark { --page:#0b1826; --card:#12263a; --line:#27435d; --ink:#e8f0f8; --soft:#a3b8cc; --mint:#17384a; --ok:#6ee7cf; --okbg:#123f3b; --warn:#ffd28a; --warnbg:#43320f; --bad:#ffb4ab; --badbg:#4a1d1a; --link:#8db4ff; color-scheme: dark; }
-body { background: var(--page); color: var(--ink); font-family: var(--font-sans); }
+:root { --bg1:#cbe6e4; --bg2:#b9d8d9; --page:#f1faf7; --card:#fff; --line:#d5e7e3; --ink:#12343b; --soft:#4b6367; --mint:#ecfdf5; --leaf:#e7f4f0; --ok:#047857; --okbg:#ecfdf5; --warn:#8a4b00; --warnbg:#fffbeb; --warnline:#fde68a; --bad:#b91c1c; --badbg:#fef2f2; --link:#0f766e; --brand:#0f766e; --shade:#a9cbca; color-scheme: light; }
+.dark { --bg1:#0a1d21; --bg2:#0c2a2a; --page:#0c2226; --card:#11292e; --line:#28494c; --ink:#e6f4f1; --soft:#a3c0bd; --mint:#15393a; --leaf:#1b4343; --ok:#6ee7b7; --okbg:#123f38; --warn:#fcd58a; --warnbg:#3a2e12; --warnline:#6b551f; --bad:#fcaaa4; --badbg:#471c1c; --link:#5eead4; --brand:#2ba596; --shade:#08181b; color-scheme: dark; }
+html { min-height: 100%; }
+body { background: linear-gradient(110deg, var(--bg1), var(--bg2)); color: var(--ink); font-family: var(--font-sans); }
+/* The design's two gradients. "grad-text" ends darker, so white text stays readable along its whole width. */
+.grad { background-image: linear-gradient(100deg, #123c46, #1d7466 55%, #2bb185); }
+.grad-text { background-image: linear-gradient(100deg, #123c46, #1a7a60); }
+.grad-deep { background-image: linear-gradient(150deg, #064e3b, #0f766e); }
+.grad-side { background-image: linear-gradient(170deg, #123a44, #1d665b 60%, #257d69); }
 button, [role="button"], select, summary { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .55; }
 :focus-visible { outline: 3px solid #14b8a6; outline-offset: 2px; }
 input, select, textarea { background: var(--card); color: var(--ink); }
+input[type="checkbox"] { accent-color: #0f766e; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 @media print { .noprint { display: none !important; } body { background: #fff; } }
