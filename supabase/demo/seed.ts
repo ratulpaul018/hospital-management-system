@@ -8,7 +8,7 @@ if (Deno.env.get("APP_ENV") !== "demo" || (Deno.env.get("DEMO_PASSWORD") ?? "").
   console.error("Demo data loads only when APP_ENV=demo and DEMO_PASSWORD is set.");
   Deno.exit(1);
 }
-const status = await new Deno.Command(Deno.build.os === "windows" ? "npx.cmd" : "npx", { args: ["supabase", "status", "-o", "json"], stderr: "null" }).output();
+const status = await new Deno.Command("node", { args: ["node_modules/supabase/dist/supabase.js", "status", "-o", "json"], stderr: "null" }).output();
 const { SECRET_KEY, PUBLISHABLE_KEY } = JSON.parse(new TextDecoder().decode(status.stdout)) as Record<string, string>;
 await Deno.writeTextFile("frontend/.env.local", `NEXT_PUBLIC_SUPABASE_URL=${LOCAL}\nNEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=${PUBLISHABLE_KEY}\n`); // read by the website
 Deno.env.set("SUPABASE_URL", LOCAL);

@@ -8,7 +8,7 @@ import postgres from "postgres";
 
 const LOCAL = "http://127.0.0.1:54321", MAIL = "http://127.0.0.1:54324";
 if (Deno.env.get("APP_ENV") !== "demo") throw new Error("These tests run only on the local trial (APP_ENV=demo).");
-const status = await new Deno.Command(Deno.build.os === "windows" ? "npx.cmd" : "npx", { args: ["supabase", "status", "-o", "json"], stderr: "null" }).output();
+const status = await new Deno.Command("node", { args: ["node_modules/supabase/dist/supabase.js", "status", "-o", "json"], stderr: "null" }).output();
 const PUBLISHABLE_KEY = JSON.parse(new TextDecoder().decode(status.stdout)).PUBLISHABLE_KEY as string;
 const N8N_SECRET = Deno.env.get("N8N_SHARED_SECRET")!;
 const db = postgres("postgresql://postgres:postgres@127.0.0.1:54322/postgres", { onnotice: () => {} });

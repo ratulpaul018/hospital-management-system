@@ -56,7 +56,7 @@ Open the new file `supabase/.env.production` in Notepad and fill in:
 **Save this file's contents in a password manager.** Then send the settings to Supabase:
 
 ```powershell
-npx supabase secrets set --env-file supabase/.env.production --remote=YOUR-REF
+npx supabase secrets set --env-file supabase/.env.production --remote=YOUR-REF --yes
 ```
 
 If it refuses a setting without a value, delete the empty lines and run it again.
