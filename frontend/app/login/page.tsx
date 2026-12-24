@@ -1,13 +1,13 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { useApp } from "@/lib/app";
+import { SUPABASE_KEY, SUPABASE_URL, useApp } from "@/lib/app";
 import { Btn, CountryPill, Err, Input, Label, LanguagePill, Note, PageHead, Wrap } from "@/components/ui";
 
 const safeNext = () => { const n = new URLSearchParams(location.search).get("next") ?? ""; return /^\/[a-z]/i.test(n) ? n : "/app"; };
 
 export default function Login() {
-  const { t, supabase, config, me, mfaNeeded, loadError } = useApp();
+  const { t, supabase, me, mfaNeeded, loadError } = useApp();
   const router = useRouter();
   const [role, setRole] = useState("Patient");
   const [mode, setMode] = useState<"in" | "up" | "forgot">("in");
@@ -17,8 +17,8 @@ export default function Login() {
 
   useEffect(() => { if (me || mfaNeeded) router.replace(safeNext()); }, [me, mfaNeeded, router]);
   useEffect(() => { // the button works only when Google is really enabled in Supabase
-    if (config) fetch(`${config.supabase_url}/auth/v1/settings`, { headers: { apikey: config.supabase_key } }).then((r) => r.json()).then((s) => setGoogle(!!s.external?.google)).catch(() => {});
-  }, [config]);
+    fetch(`${SUPABASE_URL}/auth/v1/settings`, { headers: { apikey: SUPABASE_KEY } }).then((r) => r.json()).then((s) => setGoogle(!!s.external?.google)).catch(() => {});
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault(); if (!supabase) return; setError(""); setInfo(""); setBusy(true);

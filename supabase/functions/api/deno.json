@@ -1,0 +1,14 @@
+{
+  "imports": {
+    "@anthropic-ai/sdk": "npm:@anthropic-ai/sdk@1.23.0",
+    "hono": "npm:hono@5.0.5",
+    "jose": "npm:jose@6.3.1",
+    "nodemailer": "npm:nodemailer@11.1.0",
+    "openai": "npm:openai@7.80.0",
+    "postgres": "npm:postgres@4.3.0",
+    "unpdf": "npm:unpdf@3.1.0",
+    "zod": "npm:zod@4.6.7"
+  },
+  "lock": false,
+  "compilerOptions": { "strict": true, "noImplicitAny": true }
+}

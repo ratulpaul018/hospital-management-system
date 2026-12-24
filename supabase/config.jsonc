@@ -1,0 +1,22 @@
+{
+  // Settings for the local trial (npx supabase start) and for deploying the Edge Function.
+  // The live project's sign-in settings are set in the Supabase dashboard; see DEPLOYMENT_GUIDE.md.
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  "project_id": "hospital-management",
+  "api": { "port": 54321, "schemas": ["public"], "max_rows": 1000 },
+  "db": { "port": 54322, "major_version": 17, "seed": { "enabled": false } },
+  "studio": { "enabled": true, "port": 54323 },
+  "local_smtp": { "enabled": true, "port": 54324 },
+  "auth": {
+    "site_url": "http://localhost:3000",
+    "additional_redirect_urls": ["http://localhost:3000/**"],
+    "minimum_password_length": 10,
+    "email": { "enable_confirmations": true },
+    "mfa": { "totp": { "enroll_enabled": true, "verify_enabled": true } }
+  },
+  "functions": {
+    // Off because visitors, n8n and the scheduler also call this function.
+    // The function checks every sign-in token, role and secret itself (functions/api/auth.ts and http.ts).
+    "api": { "verify_jwt": false }
+  }
+}

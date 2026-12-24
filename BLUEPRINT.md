@@ -9,20 +9,18 @@ A clinic website with online booking, a patient portal, workspaces for doctors, 
 
 ```mermaid
 flowchart LR
-  P[Patient or staff browser] -->|HTTPS| C[Caddy]
-  C --> W[Website: Next.js]
-  C --> A[API: FastAPI]
-  C --> N[n8n editor]
+  P[Patient or staff browser] -->|HTTPS| W[Website: Next.js on Vercel]
   P -->|sign-in| SA[Supabase Auth]
+  P -->|API calls| A[Supabase Edge Function: api]
   A -->|checks token| SA
   A --> DB[(Supabase Postgres + pgvector)]
-  A --> G[AI agents: LangGraph]
+  A --> G[AI agents]
   G --> S[Safety rules]
-  G --> R[RAG: LlamaIndex]
+  G --> R[Search in approved documents]
   R --> DB
-  G -.optional.-> L[Claude, OpenAI or Ollama]
-  K[Worker: Celery + Redis] --> DB
-  K -->|notification| N
+  G -.optional.-> L[Claude or OpenAI]
+  C[Supabase Cron, every minute] -->|reminders, repeated alerts| A
+  A -->|notification| N[n8n]
   N -->|email or SMS| M[Mail or SMS provider]
   N -->|result| A
 ```
@@ -62,7 +60,7 @@ flowchart TD
 
 A language model may raise the urgency. It can never lower it. Cases that nobody takes are alerted again until level 5.
 
-**Notifications:** the event is saved in the same database step as the booking. The worker hands it to n8n, n8n sends it and reports back. Failures are retried up to five times with growing pauses, then shown to the administrator.
+**Notifications:** the event is saved in the same database step as the booking. The backend hands it to n8n straight away, with the every-minute schedule as backup, n8n sends it and reports back. Failures are retried up to five times with growing pauses, then shown to the administrator.
 
 **Knowledge (RAG):** upload, approval by a second person, split into sections, keyword search plus optional meaning search. Answers use only approved, unexpired documents that the reader's role may see, and name the source. With no good source, the assistant says it does not know and offers a person.
 
@@ -78,7 +76,7 @@ A language model may raise the urgency. It can never lower it. Cases that nobody
 | Administrative | Creates a task for the front desk |
 | Escalation | Emergency and clinical cases |
 
-Each agent has a fixed list of allowed tools (`PERMISSIONS` in `backend/app/agents.py`).
+Each agent has a fixed list of allowed tools (`PERMISSIONS` in `supabase/functions/api/agents.ts`).
 
 ## 6. Database
 
@@ -106,10 +104,10 @@ erDiagram
   kb_documents ||--o{ kb_chunks : "split into"
 ```
 
-Also: `services`, `identity_codes`, `notification_templates`, `outbox_events`, `ai_events`, `app_settings` and `audit_logs`. Full definition: `supabase/migrations/`.
+Also: `services`, `identity_codes`, `notification_templates`, `outbox_events`, `ai_events`, `app_settings`, `audit_logs`, `rate_limits` and `private.scheduler`. Full definition: `supabase/migrations/`.
 
 ## 7. API
-All addresses start with `/api`.
+All addresses start with `https://YOUR-REF.supabase.co/functions/v1/api`.
 
 | Group | Purpose |
 |---|---|
@@ -122,33 +120,39 @@ All addresses start with `/api`.
 | `/messages`, `/conversations`, `/escalations`, `/tasks` | Staff communication |
 | `/knowledge` | Documents and search test |
 | `/admin` | Users, doctors, services, monitoring, audit, export |
-| `/automation/n8n` | Result reports from n8n. Closed to the internet |
+| `/automation/n8n`, `/notifications`, `/metrics` | Result reports and counts for n8n. A shared secret is required |
+| `/jobs/run` | The every-minute schedule. A secret kept in the database is required |
 
 ## 8. Security
 
 - Sign-in by Supabase Auth, with two-step sign-in. Roles are stored on the server only, never taken from the browser.
-- Row-level security is on for every table with no public access, so the browser cannot read the database directly.
+- Row-level security is on for every table with no public access, so the browser cannot read the database directly. Only the Edge Function can.
+- Supabase's secret key and the encryption key exist only inside Supabase. The website build stops if a secret key is entered by mistake.
+- Only the website's own address may call the backend from a browser, and requests are limited per person, per chat and per address.
 - Clinical text and files are encrypted (AES-256-GCM) before they reach the database.
 - Names, phone numbers and emails are masked before text goes to an AI provider, and only with the patient's consent.
 - Opening a record, changing a role, signing and approving are written to an audit log that cannot be edited.
 - The assistant treats messages and documents as data, so instructions hidden in them are not followed.
 
-**Known limits:** a person with full access to the server can read `.env` and therefore the data. The masking of names is automatic and not perfect. Email is not encrypted from end to end, so notifications contain no clinical details.
+**Known limits:** a person with administrator access to the Supabase project can read its settings and therefore the data. The masking of names is automatic and not perfect. Email is not encrypted from end to end, so notifications contain no clinical details.
 
 ## 9. Testing
-- 125 safety checks in English, Bangla and Banglish.
-- 51 end-to-end API tests: access per role, double booking, prescriptions, emergency handling, prompt injection, knowledge approval, uploads.
-- Six browser journeys: booking, chat, consultation, registration, staff invitation with two-step sign-in, password reset.
-- Backup and restore, and recovery after a mail outage.
+- 126 safety checks in English, Bangla and Banglish.
+- 55 end-to-end tests against a local Supabase: access per role, false tokens, double booking, prescriptions, emergency handling, prompt injection, request limits, knowledge approval, uploads up to 10 MB, identity codes and the schedule.
+- 32 screens opened in a browser as each kind of user.
+- Compared with version 1: free times are the same in 200 random schedules, the safety rules give the same levels for 20,000 random messages, and each version can read what the other encrypted.
+- Handing notifications to n8n and asking the AI provider, with stand-ins for both.
 
-**Not tested yet:** a real Supabase cloud project, a real server and domain, a paid AI provider, a real SMS gateway, Google sign-in, voice input, and many users at the same time.
+**Not tested yet:** a real Supabase cloud project, a real Vercel deployment, a paid AI provider, the n8n workflows with this version, a real SMS gateway, Google sign-in, voice input, and many users at the same time.
 
 ## 10. Milestones
 
 | Step | State |
 |---|---|
-| Version 1: everything above | Built and tested on one computer |
-| Go live with test data on your Supabase and server | Needs your accounts |
+| Version 1: everything above, on a server with Docker | Replaced |
+| Version 2: backend on Supabase, website on Vercel | Built and tested on one computer |
+| Go live with test data on your Supabase and Vercel | Needs your accounts |
+| Connect n8n | Waiting for your instructions |
 | Medical and legal sign-off, staff training | Needs your clinic |
 | Pilot with a small group of patients | After sign-off |
-| Version 2 ideas: WhatsApp, phone calls, reading scanned reports, payments | Not started |
+| Later ideas: WhatsApp, phone calls, reading scanned reports, payments | Not started |

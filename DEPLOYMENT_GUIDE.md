@@ -1,193 +1,193 @@
 # Deployment guide
 
-- **Part A** runs everything on one computer with made-up data. No accounts needed.
-- **Part B** puts it on the internet with your Supabase project.
+- **Part A** puts version 2 online with Supabase and Vercel, or moves a live version 1 site to it.
+- **Part B** runs everything on one computer with made-up data.
 - **Part C** covers daily running: backups, updates and problems.
 - **Part D** is the checklist before real patients use it.
 
 ---
 
-## Part A. Try it on your computer
+## Part A. Put it online
 
-You need Docker Desktop (running) and Python 3. Run these in the `version 1` folder.
+> **Do steps 1 to 5 before you merge version 2 or change Vercel.** The website of version 2 needs the new backend. Steps 1 to 5 only add things, so a live version 1 site keeps working while you do them.
 
-1. Create the settings file. Skip this if a `.env` file is already there.
-
-   ```powershell
-   python scripts/setup.py local
-   ```
-
-2. Build and start. The first time takes several minutes.
-
-   ```powershell
-   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
-   ```
-
-3. Load the made-up doctors, patients and documents.
-
-   ```powershell
-   docker compose -f docker-compose.yml -f docker-compose.local.yml exec api python -m app.seed_demo
-   ```
-
-4. Open:
-
-   | Address | What |
-   |---|---|
-   | http://localhost:8080 | The website |
-   | http://localhost:8025 | Test mailbox. Every email the system sends lands here |
-   | http://localhost:5679 | n8n. It asks you to create an owner account the first time |
-
-5. Sign in. The password for all demo accounts is the `DEMO_PASSWORD` line in `.env`.
-
-   | Role | Email |
-   |---|---|
-   | Patient | `sara@demo.example.com` |
-   | Doctor | `dr.hasan@demo.example.com` |
-   | Nurse | `nurse@demo.example.com` |
-   | Reception | `reception@demo.example.com` |
-   | Admin | `admin@demo.example.com` |
-   | Auditor | `auditor@demo.example.com` |
-
-Stop it (data is kept):
+You need [Node.js 24](https://nodejs.org), your Supabase project and your Vercel project. In the commands, `YOUR-REF` is the 20 letters in your Supabase address: `https://YOUR-REF.supabase.co`. Run them in the `version 2` folder:
 
 ```powershell
-docker compose -f docker-compose.yml -f docker-compose.local.yml down
+npm install
+npx supabase login
 ```
 
-**AI in the trial.** With `AI_PROVIDER=none` the assistant uses its built-in rules and quotes approved documents word for word. To use Ollama on the same computer, set `AI_PROVIDER=ollama` and `EMBEDDING_PROVIDER=ollama`, pull the models `llama3.2` and `nomic-embed-text`, repeat step 2, then press **Rebuild search index** on the Knowledge page. Replies from Ollama can take half a minute on a normal computer.
+### Step 1. Take a backup and find the old encryption key
+
+*Skip this step for a new, empty Supabase project.*
+
+- Make a backup in Supabase under **Database, Backups**, or with the command in part C.
+- Find the value of `DATA_ENCRYPTION_KEY` that version 1 uses now. It is in Vercel under **Settings, Environment Variables**, or in Render under **Environment**, or in the `.env` file of the computer or server that runs version 1. **Without this key, notes, chats, prescriptions and files that are already stored cannot be read.** If Vercel does not show it because it is marked sensitive, look in the other places first.
+
+### Step 2. Update the database
+
+In Supabase open **SQL Editor**, paste the file and press **Run**:
+
+| Your project | Run |
+|---|---|
+| Version 1 already uses it | Only `supabase/migrations/0003_supabase_backend.sql` |
+| New and empty | `0001_schema.sql`, then `0002_reference_data.sql`, then `0003_supabase_backend.sql` |
+
+Existing data is not changed.
+
+### Step 3. Backend settings
+
+```powershell
+node scripts/setup.mjs production
+```
+
+Open the new file `supabase/.env.production` in Notepad and fill in:
+
+| Setting | Value |
+|---|---|
+| `PUBLIC_URL` | Your website address, such as `https://healthcare-ai-clinic.vercel.app`. Only this address may use the backend from a browser. Separate several with commas |
+| `DATA_ENCRYPTION_KEY` | The old key from step 1. For a new project keep the one already filled in |
+| `SMTP_...` | Your mail account, for identity codes. **Use port 465**: Supabase blocks 25 and 587. For Gmail use an app password |
+| `AI_PROVIDER` | `none`, or `anthropic` or `openai` with its key. The default Claude model keeps request data for 30 days at Anthropic. Check that this fits your privacy policy |
+| `EMBEDDING_PROVIDER` | `none`, or `openai` for search by meaning |
+| `N8N_WEBHOOK_URL` | Leave empty until n8n is ready |
+
+**Save this file's contents in a password manager.** Then send the settings to Supabase:
+
+```powershell
+npx supabase secrets set --env-file supabase/.env.production --remote=YOUR-REF --yes
+```
+
+If it refuses a setting without a value, delete the empty lines and run it again.
+
+### Step 4. Deploy the backend
+
+```powershell
+npm run deploy -- YOUR-REF
+```
+
+Open `https://YOUR-REF.supabase.co/functions/v1/api/public/health`. It must show `{"ok":true}`.
+
+### Step 5. Start the schedule and check sign-in settings
+
+1. In the **SQL Editor** run this with your own address. It starts reminders and repeated alerts:
+
+   ```sql
+   select private.connect_scheduler('https://YOUR-REF.supabase.co');
+   ```
+
+2. **Authentication, URL configuration:** the Site URL is your website address, and the redirect URLs contain the same address followed by `/**`.
+3. **Authentication, email settings:** custom SMTP is on (Supabase's own mail is only for testing), "Confirm email" is on, and the minimum password length is 10.
+4. **Authentication, multi-factor:** the authenticator app (TOTP) option is on.
+5. Optional: turn on Google under providers. The button on the website starts working by itself.
+
+### Step 6. Vercel
+
+1. In your Vercel project open **Settings, Git** and look at which repository is connected. If it is not `ratulpaul018/hospital-management-system`, merging there does not change your site. Disconnect it and connect this one.
+2. **Settings, General, Root Directory:** leave it empty or set it to `frontend`. Both work.
+3. **Settings, Environment Variables**, for Production and Preview, add:
+
+   | Name | Value |
+   |---|---|
+   | `NEXT_PUBLIC_SUPABASE_URL` | `https://YOUR-REF.supabase.co` |
+   | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | The **publishable** key from Supabase, **Settings, API Keys** (or the older "anon" key). Never the secret key |
+
+4. **Now merge version 2 into `main`.** Vercel builds the new site. If one of the two values is missing, or is a secret key, the build stops and the old site stays online.
+5. Open the site, sign in and make a test booking.
+6. If something is wrong: in Vercel open **Deployments**, choose the previous one and press **Instant Rollback**. Version 1 still works with the updated database.
+
+### Step 7. Clean up after everything works
+
+- Vercel: delete the environment variables that only version 1 used: `SUPABASE_SECRET_KEY`, `DATABASE_URL`, `DATA_ENCRYPTION_KEY`, `REDIS_URL`, `SMTP_...` and `N8N_...`. Keep a safe copy of `DATA_ENCRYPTION_KEY`. Do this only when you no longer want to roll back.
+- Render: delete the service `hms-api-2026` and the key-value store `hms-redis`. Until then Render reports failed builds, because the Python code is gone.
+- Netlify: delete the old site if you do not use it.
+
+### Step 8. First set-up of a new clinic
+
+1. On the website choose **Create an account**, confirm the email and sign in once.
+2. Make that account the administrator, in the SQL Editor:
+
+   ```sql
+   select private.set_role('you@yourdomain.com', 'admin');
+   ```
+
+3. Sign out and in again. In **Clinic setup** enter the clinic details, services, prices, doctors and weekly schedules. Until then the website shows no doctors or services.
+4. In **Users** invite the staff. After a doctor has accepted, link the account to the doctor in **Clinic setup**.
+5. In **Knowledge** add your opening hours, policies and FAQs. The author cannot approve their own document, and staff-only clinical documents need a doctor.
+6. Ask all staff to turn on two-step sign-in under **Settings**. Then set `STAFF_MFA_REQUIRED=true` in `supabase/.env.production` and run the `secrets set` command again. It is off until you do this.
+
+### Step 9. n8n, later
+
+The workflows in `n8n/` are the ones from version 1. **Until n8n is connected, these are not sent:** booking, change and cancellation confirmations, appointment and follow-up reminders, email alerts to staff about clinical cases and tasks, the undelivered-messages alert and the daily summary. Clinical cases still appear at once on the staff dashboards, so someone must watch them.
+
+Notifications wait in the queue. Anything that has waited more than a day is marked as undelivered when n8n is connected, so patients do not receive a flood of old messages.
+
+To connect it, set `N8N_WEBHOOK_URL` and `N8N_SHARED_SECRET` in the backend settings (step 3). In the workflows of `n8n/cloud`, replace `__API__` with `https://YOUR-REF.supabase.co/functions/v1`.
 
 ---
 
-## Part B. Put it on the internet
+## Part B. Try it on your computer
 
-### B1. What you need
+You need Docker Desktop (running) and Node.js 24. Everyone in this data is invented.
 
-| Item | Needed for | Required? |
-|---|---|---|
-| Linux server with Docker, 2 CPUs and 4 GB memory or more | Running the system | Yes |
-| A domain name | Web address and HTTPS | Yes |
-| Supabase project | Database and sign-in | Yes |
-| SMTP account from a mail provider | Confirmations, reminders, sign-in emails | Yes |
-| Anthropic or OpenAI API key | Natural AI replies. Billed by use | Optional |
-| OpenAI key or an Ollama server | Search by meaning, not only by keywords | Optional |
-| SMS gateway account | SMS reminders | Optional |
-| Google Cloud OAuth client | "Continue with Google" button | Optional |
-
-Vercel or similar website hosting alone is not enough, because n8n and the reminder worker must run all the time.
-
-### B2. Prepare Supabase
-
-1. Create a project at https://supabase.com. Choose the region with your legal adviser (see part D). Save the database password.
-2. **Authentication, URL configuration:** set the Site URL to `https://clinic.yourdomain.com` and add the redirect URL `https://clinic.yourdomain.com/**`.
-3. **Authentication, email settings:** turn on custom SMTP with your mail account. Supabase's built-in mail is only for testing. Keep "Confirm email" on, and set the minimum password length to 10.
-4. **Authentication, multi-factor:** make sure the authenticator app (TOTP) option is on.
-5. Optional: turn on Google under providers. The button on the website starts working by itself.
-6. Collect these values:
-
-   | Value in Supabase | Goes in `.env` as |
-   |---|---|
-   | Project URL | `SUPABASE_URL` |
-   | Publishable key (or the older "anon" key) | `SUPABASE_PUBLISHABLE_KEY` |
-   | Secret key (or the older "service_role" key) | `SUPABASE_SECRET_KEY` |
-   | Connect, **Session pooler**, port 5432 | `DATABASE_URL`, ending in `?sslmode=require` |
-   | JWT secret, only for old projects without signing keys | `SUPABASE_JWT_SECRET` |
-
-   If the database password has characters such as `@`, `:` or `/`, they must be URL-encoded in `DATABASE_URL`. A password of letters and numbers avoids this.
-
-You do not need to run any SQL. The tables are created at the first start.
-
-### B3. Prepare the server
-
-1. Point two DNS records at the server: `clinic.yourdomain.com` and `n8n.yourdomain.com`.
-2. Open ports 80 and 443. Keep every other port closed except SSH.
-3. Install Docker Engine with the Compose plugin: https://docs.docker.com/engine/install/
-4. Copy the `version 1` folder to the server. **Do not copy the `.env` from your computer.** It is for the local trial only.
-
-### B4. Settings
-
-```bash
-python3 scripts/setup.py production
-nano .env
+```powershell
+npm install
+node scripts/setup.mjs local
+npm start
+npm run seed
+cd frontend
+npm install
+npm run dev
 ```
 
-Replace every `CHANGE_ME`. Then choose:
+The first start takes several minutes.
 
-- **AI:** `AI_PROVIDER=anthropic` with `ANTHROPIC_API_KEY`, or `openai` with `OPENAI_API_KEY` and `OPENAI_MODEL`, or leave `none`. The default Claude model keeps request data for 30 days at Anthropic. Check that this fits your privacy policy.
-- **Search by meaning:** `EMBEDDING_PROVIDER=openai` or `ollama`, or leave `none`.
-- **SMS:** see B7.
-
-**Save a copy of `.env` in a password manager.** Without `DATA_ENCRYPTION_KEY`, medical notes, prescriptions and reports can never be read again, even from a backup.
-
-### B5. Start
-
-```bash
-docker compose up -d --build
-docker compose ps
-```
-
-`migrate` should have finished and the rest should be running. HTTPS certificates are created automatically once the DNS records work. Do not run `seed_demo` here. It refuses to run outside the local trial.
-
-### B6. First set-up
-
-1. **Straight away**, open `https://n8n.yourdomain.com` and create the owner account. Until you do, anyone who finds the address can.
-2. On the website choose **Create an account**, confirm the email and sign in once.
-3. Make that account the administrator:
-
-   ```bash
-   docker compose exec api python -m app.set_role you@yourdomain.com admin
-   ```
-
-4. Sign out and in again. In **Clinic setup** enter the clinic details, services, prices, doctors and weekly schedules.
-5. In **Users** invite the staff. After a doctor has accepted, link the account to the doctor in **Clinic setup**.
-6. In **Knowledge** add your opening hours, policies and FAQs. The author cannot approve their own document, and staff-only clinical documents need a doctor.
-7. Ask all staff to turn on two-step sign-in under **Settings**. Then set `STAFF_MFA_REQUIRED=true` in `.env` and run `docker compose up -d`.
-8. Make a test booking and check that the email arrives and shows as delivered under **Automation**.
-
-### B7. n8n workflows
-
-They are imported and switched on at the first start:
-
-| Workflow | What it does |
+| Address | What |
 |---|---|
-| HMS 1 - Deliver notifications | Sends email or SMS and reports the result back |
-| HMS 2 - Undelivered notification alert | Every hour, emails the administrators if messages could not be delivered |
-| HMS 3 - Daily clinic summary | 8 AM, emails the administrators the numbers for the day, without patient names |
+| http://localhost:3000 | The website |
+| http://localhost:54324 | Test mailbox. Every email the system sends lands here |
+| http://localhost:54323 | Supabase Studio, to look at the database |
 
-Passwords are stored in n8n as credentials. If you later change the SMTP or SMS settings, change them in n8n under **Credentials** as well.
+The password for all demo accounts is the `DEMO_PASSWORD` line in `supabase/functions/.env`.
 
-**SMS:** gateways in Bangladesh each use a different format. Set `SMS_GATEWAY_URL`, `SMS_GATEWAY_TOKEN` and `SMS_ENABLED=true` before the first start, then open the SMS step of workflow 1 and match its fields to your gateway's documentation. This step has not been tested against a real gateway.
+| Role | Email |
+|---|---|
+| Patient | `sara@demo.example.com` |
+| Doctor | `dr.hasan@demo.example.com` |
+| Nurse | `nurse@demo.example.com` |
+| Reception | `reception@demo.example.com` |
+| Admin | `admin@demo.example.com` |
+| Auditor | `auditor@demo.example.com` |
+
+To start the every-minute schedule in the trial, run this in Studio's SQL editor: `select private.connect_scheduler('http://supabase_kong_hospital-management:8000');`
+
+Stop it with `npm stop` in the main folder. The data is kept.
 
 ---
 
 ## Part C. Running it
 
-**Back up every day.** This writes a file to `backups/`. Copy it to another place. It contains names and phone numbers, so protect it.
+**Back up every day.** Supabase's paid plans make daily backups. The Free plan does not. To make one yourself, with Docker Desktop running:
 
-```bash
-docker compose run --rm backup
+```powershell
+npx supabase db dump --remote=YOUR-REF --data-only --schema public,auth --file backups/2026-12-31.sql
 ```
 
-Daily at 2 AM with cron: `0 2 * * * cd /path/to/version-1 && docker compose run --rm -T backup`
+It asks for the database password. The file contains names and phone numbers, so protect it and copy it to another place. Practise a restore on a test project before you go live. A backup is useless without `DATA_ENCRYPTION_KEY`.
 
-**Restore.** This replaces all current clinic data with the backup:
+**Free plan limits:** the database holds 500 MB, and uploaded reports are stored in it. Supabase also pauses free projects that nobody uses for a week. For a real clinic use a paid plan.
 
-```bash
-docker compose stop api worker
-docker compose run --rm backup restore /backups/FILE.dump
-docker compose up -d
+**Update.** Take a backup, run any new file from `supabase/migrations` in the SQL Editor, run `npm run deploy -- YOUR-REF`, then merge into `main`. Never edit a migration file that has already run. Add a new one with the next number.
+
+**Tests.**
+
+```powershell
+npm run test:safety
+npm run test:api
 ```
 
-Sign-in accounts are in Supabase Auth, not in this file. Use Supabase's own backups for those (check that your plan includes them). Practise a restore on a test project before you go live.
-
-**Update.** Take a backup, replace the files, keep `.env`, then run `docker compose up -d --build`. Never edit a migration file that has already run. Add a new one with the next number.
-
-**Tests.** Safety rules, on any installation:
-
-```bash
-docker compose exec api python -m pytest -q -p no:cacheprovider tests/test_safety.py
-```
-
-`tests/test_api.py` creates data, so run it only in the local trial.
+The second one creates data and works only with the local trial running.
 
 **Stop the AI at once:** Admin overview, **Turn AI off**. Chats then go to staff. Emergency detection stays on.
 
@@ -195,21 +195,22 @@ docker compose exec api python -m pytest -q -p no:cacheprovider tests/test_safet
 
 | Problem | What to check |
 |---|---|
-| Site does not open, or HTTPS error | DNS points to the server, ports 80 and 443 are open. `docker compose logs proxy` |
-| `migrate` fails | `DATABASE_URL`: use the Session pooler on port 5432, check the password. `docker compose logs migrate` |
-| Sign-in works but the dashboard shows an error | `SUPABASE_URL` and keys belong to the same project. Old projects also need `SUPABASE_JWT_SECRET` |
-| Links in emails open the wrong address | Site URL and redirect URL in B2, and `PUBLIC_URL` |
-| Notifications stay undelivered | The error on the **Automation** page, then the SMTP credential in n8n. After fixing it press **Retry** |
+| Vercel build stops with "Set NEXT_PUBLIC_SUPABASE_URL" | Step 6.3 |
+| "Cannot reach the clinic server" on the website | `PUBLIC_URL` in the backend settings must be exactly the address in the browser. Vercel preview addresses are refused unless you add them |
+| The health address shows an error | Supabase, **Edge Functions, api, Logs**. Deploy again with `npm run deploy -- YOUR-REF` |
+| Old notes or files give an error | `DATA_ENCRYPTION_KEY` is not the key version 1 used |
+| Automation page says the schedule is not running | Step 5.1 |
+| Links in emails open the wrong address | Step 5.2 and `PUBLIC_URL` |
+| Identity codes do not arrive | SMTP settings and port 465. The front desk can verify a patient in person |
 | AI answers "I don't know" | Add and approve a document about it, then use **Test a question** on the Knowledge page |
-| AI is slow with many chats | One server handles about ten AI replies at the same time. Others wait their turn |
 
 ---
 
 ## Part D. Before real patients use it
 
-- [ ] A doctor in charge has reviewed and signed the emergency words, response times (5 minutes and 60 minutes) and test sentences. They are drafts: `backend/app/safety.py` and `backend/evals/safety_cases.json`.
+- [ ] A doctor in charge has reviewed and signed the emergency words, response times (5 minutes and 60 minutes) and test sentences. They are drafts: `supabase/functions/api/safety_rules.ts` and `supabase/tests/safety_cases.json`.
 - [ ] A lawyer has checked Bangladesh's data protection rules, where Supabase and the AI provider keep data, the consent text and how long records are kept.
-- [ ] Someone is on duty to take clinical cases whenever the assistant is on.
+- [ ] n8n is connected, or someone watches the dashboard for clinical cases whenever the assistant is on.
 - [ ] A security test by an independent person.
 - [ ] Two-step sign-in is required for staff.
 - [ ] Backups run daily and one restore has been practised.
