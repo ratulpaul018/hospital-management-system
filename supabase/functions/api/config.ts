@@ -39,6 +39,9 @@ export const config = {
 
   n8nWebhookUrl: get("N8N_WEBHOOK_URL"),
   n8nSecret: get("N8N_SHARED_SECRET"),
+  /** The n8n workflow has two addresses, which differ only in the last part. */
+  videoWebhookUrl: get("N8N_WEBHOOK_URL").replace(/[^/]+$/, "hms-video-link"),
+  videoEnabled: get("VIDEO_ENABLED") === "true" && !!get("N8N_WEBHOOK_URL"),
   smsEnabled: get("SMS_ENABLED") === "true",
 
   smtpHost: get("SMTP_HOST"),

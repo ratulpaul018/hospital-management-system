@@ -18,6 +18,9 @@ const PATHS = {
   pin: <><path d="M12 22c-4-5-7-8.5-7-12.5a7 7 0 0 1 14 0C19 13.5 16 17 12 22z" /><circle cx="12" cy="9.5" r="2.5" /></>,
   globe: <><circle cx="12" cy="12" r="9.5" /><path d="M2.5 12h19M12 2.5c3 3 4 6 4 9.5s-1 6.5-4 9.5c-3-3-4-6-4-9.5s1-6.5 4-9.5z" /></>,
   down: <path d="m6 9 6 6 6-6" />,
+  heart: <path d="M12 20.5C6 16 3 12.8 3 9a4.7 4.7 0 0 1 9-2 4.7 4.7 0 0 1 9 2c0 3.8-3 7-9 11.5z" />,
+  phone: <path d="M6 3h3.5l1.5 5-2 1.5a13 13 0 0 0 5.5 5.5L16 13l5 1.5V18a3 3 0 0 1-3 3C10 21 3 14 3 6a3 3 0 0 1 3-3z" />,
+  video: <><rect x="3" y="6" width="12" height="12" rx="3" /><path d="m15 11 6-4v10l-6-4z" /></>,
   siren: <><path d="M6 17v-4a6 6 0 0 1 12 0v4zM4 18.5h16V21H4z" fill="currentColor" /><path d="M12 2v2M4.5 5 6 6.5M19.5 5 18 6.5" /></>,
 };
 export type IconName = keyof typeof PATHS;

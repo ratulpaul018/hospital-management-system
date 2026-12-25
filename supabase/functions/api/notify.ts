@@ -41,13 +41,16 @@ async function enqueue(tx: Tx, event: string, lang: string, channel: string, rec
   waiting ||= !skipped;
 }
 
+/** Added to the doctor's name, so that nobody travels to the clinic for a call. */
+const CALL: Record<string, Record<string, string>> = { en: { phone: " (phone call)", video: " (video call)" }, bn: { phone: " (ফোন কল)", video: " (ভিডিও কল)" } };
 export async function notifyPatient(tx: Tx, patientId: string, event: string, dedupe: string, values: Values = {}): Promise<void> {
   const p = await one(tx`select p.full_name, coalesce(u.email, p.email) as email, p.phone, coalesce(u.language, 'en') as lang
     from patients p left join users u on u.id = p.user_id where p.id = ${patientId}`);
   const skipped = await consent(tx, patientId, "messaging") ? null : "Patient has not agreed to messages";
+  const call = CALL[p.lang]?.[values.mode];
   const targets = [["email", p.email], ...(config.smsEnabled ? [["sms", p.phone]] : [])];
   for (const [channel, to] of targets) {
-    if (to) await enqueue(tx, event, p.lang, channel, to, `${dedupe}:${channel}`, { name: p.full_name, ...values }, skipped);
+    if (to) await enqueue(tx, event, p.lang, channel, to, `${dedupe}:${channel}`, { name: p.full_name, ...values, ...(call && { doctor: values.doctor + call }) }, skipped);
   }
 }
 
@@ -55,6 +58,15 @@ export async function notifyStaff(tx: Tx, roles: string[], event: string, dedupe
   for (const u of await tx`select id, email from users where is_active and role::text = any(${roles})`) {
     await enqueue(tx, event, "en", "email", u.email, `${dedupe}:${u.id}`, values);
   }
+}
+
+/** Tells the chosen side about a question. Returns false when nobody there has an active account. */
+export async function notifySide(tx: Tx, s: { side: string; doctor_id: string | null }, event: string, dedupe: string): Promise<boolean> {
+  const people = s.side === "doctor"
+    ? await tx`select u.id, u.email from users u join doctors d on d.user_id = u.id where d.id = ${s.doctor_id} and u.is_active and u.role = 'doctor'`
+    : await tx`select id, email from users where is_active and role::text = any(${s.side === "admin" ? ["admin"] : ["nurse", "receptionist"]})`;
+  for (const u of people) await enqueue(tx, event, "en", "email", u.email, `${dedupe}:${u.id}`, {});
+  return people.length > 0;
 }
 
 /** Alerts doctors and nurses about a case, or the administrators while the clinic has no doctor or nurse account. */
@@ -74,6 +86,9 @@ export async function dispatch(): Promise<number> {
     // Messages that waited while n8n was not connected are out of date: do not send them all at once when it returns.
     await tx`update outbox_events set status = 'dead', last_error = 'Not sent: it waited more than a day for n8n'
       where status in ('pending', 'failed') and next_attempt_at < now() - interval '1 day'`;
+    // "It is time for your medicine" must never arrive hours later.
+    await tx`update outbox_events set status = 'dead', last_error = 'Not sent: it was too late to be useful'
+      where status in ('pending', 'failed') and event_type in ('medicine_time', 'call_soon_phone', 'call_soon_video') and created_at < now() - interval '30 minutes'`;
     return await tx`update outbox_events set status = 'dispatched', attempts = attempts + 1, dispatched_at = now()
       where id in (select id from outbox_events where status in ('pending', 'failed') and next_attempt_at <= now()
                    order by (event_type = 'escalation_alert') desc, created_at limit 25 for update skip locked)

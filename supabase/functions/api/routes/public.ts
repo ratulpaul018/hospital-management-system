@@ -11,7 +11,7 @@ export const publicInfo = new Hono();
 
 endpoint(publicInfo, "GET", "/public/config", { access: "public" }, async ({ tx }) => ({
   timezone: config.timezone, policy_version: config.policyVersion, clinic: await setting(tx, "clinic"),
-  ai_enabled: await setting(tx, "ai_enabled"), ai_provider: provider(), demo: config.appEnv === "demo",
+  ai_enabled: await setting(tx, "ai_enabled"), ai_provider: provider(), demo: config.appEnv === "demo", video_enabled: config.videoEnabled,
 }));
 
 endpoint(publicInfo, "GET", "/public/health", { access: "public" }, async ({ tx }) => {

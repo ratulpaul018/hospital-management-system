@@ -447,13 +447,25 @@ test("a shared report is announced once, without its title", async () => {
   assert.ok(!`${sent[0].subject} ${sent[0].body}`.includes("Secret"));
 });
 
+/** Demo visits may already fill a time, depending on the hour of the day, so this tries the next minutes until one is free. */
+async function atFreeTime<T>(starts: Date, save: (from: Date, to: Date) => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    const from = new Date(starts.getTime() + i * 60_000);
+    try {
+      return await save(from, new Date(from.getTime() + 60_000));
+    } catch (ex) {
+      if ((ex as { code?: string }).code !== "23P01" || i > 60) throw ex;
+    }
+  }
+}
+
 test("the schedule writes form reminders, unread message notices and rating requests once", async () => {
   const pid = (await me("fatima")).patient_id, [{ id: nurse }] = await db`select id from users where email = 'nurse@demo.example.com'`, d = await doctor("Nusrat");
-  const visit = async (starts: Date, status: string) => (await db`insert into appointments (patient_id, doctor_id, starts_at, ends_at, status, serial_no, created_at)
-    values (${pid}, ${d.id}, ${starts}, ${new Date(starts.getTime() + 60_000)}, ${status}, 99, now() - interval '9 days') returning id`)[0].id;
+  const visit = (starts: Date, status: string) => atFreeTime(starts, async (from, to) => (await db`insert into appointments (patient_id, doctor_id, starts_at, ends_at, status, serial_no, created_at)
+    values (${pid}, ${d.id}, ${from}, ${to}, ${status}, 99, now() - interval '9 days') returning id`)[0].id);
   const soon = await visit(new Date(Date.now() + 30 * 3600_000), "confirmed"), past = await visit(new Date(Date.now() - 4 * 86400_000), "completed");
   const away = await visit(new Date(Date.now() + 20 * 3600_000), "confirmed");
-  await db`insert into doctor_time_off (doctor_id, starts_at, ends_at) values (${d.id}, now() + interval '19 hours', now() + interval '21 hours')`;
+  await db`insert into doctor_time_off (doctor_id, starts_at, ends_at) values (${d.id}, now() + interval '19 hours', now() + interval '22 hours')`;
   await db`update messages set read_at = now() where patient_id = ${pid}`;
   const [m] = await db`insert into messages (patient_id, sender_id, from_patient, body_enc, created_at) values (${pid}, ${nurse}, false, 'x', now() - interval '20 minutes') returning id`;
   const [fresh] = await db`insert into messages (patient_id, sender_id, from_patient, body_enc) values (${(await me("rafi")).patient_id}, ${nurse}, false, 'x') returning id`;
@@ -484,7 +496,172 @@ test("without a doctor or nurse, the administrators get the emergency alert", as
 });
 
 test("every message text exists in English and Bangla, and no placeholder is left in what is sent", async () => {
-  const missing = await db`select event_type from notification_templates where event_type not in ('staff_task', 'escalation_alert') group by 1 having count(*) <> 2`;
+  const missing = await db`select event_type from notification_templates where event_type not in ('staff_task', 'escalation_alert', 'question_waiting', 'question_late') group by 1 having count(*) <> 2`;
   assert.equal(missing.length, 0);
   assert.equal((await db`select 1 from outbox_events where subject ~ '[{][a-z]+[}]' or body ~ '[{][a-z]+[}]'`).length, 0);
+});
+
+// ---------- patient care ----------
+/** A checked-in visit today with notes, ready for a prescription. */
+async function openVisit(patient: string, name = "Hasan"): Promise<{ id: string; patient_id: string; doctor_id: string }> {
+  const d = await doctor(name), pid = (await me(patient)).patient_id;
+  const starts = new Date(Date.now() - 400 * 86400_000 - Math.floor(Math.random() * 1e9));
+  const [a] = await db`insert into appointments (patient_id, doctor_id, starts_at, ends_at, status, serial_no) values (${pid}, ${d.id}, ${starts}, ${new Date(starts.getTime() + 60_000)}, 'checked_in', 99) returning id`;
+  assert.equal((await api("dr.hasan", "PUT", `/clinical/visits/${a.id}/notes`, { json: { notes: "Synthetic note" } })).status, 200);
+  return { id: a.id, patient_id: pid, doctor_id: d.id };
+}
+const clock = (plusMinutes: number) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(Date.now() + plusMinutes * 60_000));
+const rx = (extra: Json) => ({ items: [{ medicine: "Demo medicine B", dose: "1 (demo)", frequency: "daily", duration: "2 days", ...extra }], advice: "" });
+
+test("medicine reminders start when the doctor signs, name no medicine, and stop when it is voided", async () => {
+  const v = await openVisit("sara"), path = `/clinical/visits/${v.id}/prescriptions`;
+  assert.equal((await api("dr.hasan", "POST", path, { json: rx({ times: ["08:00"] }) })).status, 422); // times without days
+  assert.equal((await api("dr.hasan", "POST", path, { json: rx({ times: ["25:00"], days: 2 }) })).status, 422);
+  const x = (await api("dr.hasan", "POST", path, { json: rx({ times: [clock(0), clock(720), clock(0)], days: 2 }) })).body;
+  const count = async () => (await db`select 1 from medicine_reminders where prescription_id = ${x.id}`).length;
+  assert.equal(await count(), 0);
+  assert.equal((await api("dr.hasan", "POST", `/clinical/prescriptions/${x.id}/sign`)).status, 200);
+  assert.equal(await count(), 1);
+  // Two days of two doses is exactly four, whatever the time of signing.
+  const [{ id }] = await db`select id from medicine_reminders where prescription_id = ${x.id}`;
+  assert.equal((await db`select 1 from medicine_due(now() - interval '1 day', now() + interval '9 days', 'Asia/Dhaka') where reminder_id = ${id}`).length, 4);
+  await db`update medicine_reminders set starts_at = now() - interval '1 day' where id = ${id}`;
+  await db`delete from outbox_events where dedupe_key like ${`medicine:${v.patient_id}:%`}`;
+  await runJobs();
+  await runJobs();
+  const sent = await written(`medicine:${v.patient_id}:%`);
+  assert.equal(sent.length, 1);
+  assert.ok(!`${sent[0].subject} ${sent[0].body}`.includes("Demo medicine"));
+
+  const mine = async () => (await api("sara", "GET", "/me/care")).body.medicines.find((m: Json) => m.id === id);
+  const m = await mine();
+  assert.equal(m.medicine, "Demo medicine B");
+  const due_at = m.today[0].due_at;
+  assert.equal((await api("sara", "POST", `/me/medicines/${id}/taken`, { json: { due_at, taken: true } })).status, 200);
+  assert.ok((await mine()).today[0].taken_at);
+  const later = m.today.find((x: Json) => Date.parse(x.due_at) > Date.now() + 3 * 3600_000);
+  if (later) assert.equal((await api("sara", "POST", `/me/medicines/${id}/taken`, { json: { due_at: later.due_at, taken: true } })).status, 409);
+  assert.equal((await api("sara", "POST", `/me/medicines/${id}/taken`, { json: { due_at: new Date(Date.parse(due_at) + 60_000).toISOString(), taken: true } })).status, 404);
+  assert.equal((await api("ahmed", "POST", `/me/medicines/${id}/taken`, { json: { due_at, taken: true } })).status, 404);
+  assert.equal((await api("ahmed", "PUT", `/me/medicines/${id}`, { json: { is_on: false } })).status, 404);
+
+  // Turned off by the patient, then voided by the doctor.
+  assert.equal((await api("sara", "PUT", `/me/medicines/${id}`, { json: { is_on: false } })).status, 200);
+  await db`delete from medicine_doses where reminder_id = ${id}`;
+  await db`delete from outbox_events where dedupe_key like ${`medicine:${v.patient_id}:%`}`;
+  await runJobs();
+  assert.equal((await written(`medicine:${v.patient_id}:%`)).length, 0);
+  assert.equal((await api("sara", "PUT", `/me/medicines/${id}`, { json: { is_on: true } })).status, 200);
+  assert.equal((await api("dr.hasan", "POST", `/clinical/prescriptions/${x.id}/void`)).status, 200);
+  await runJobs();
+  assert.equal((await written(`medicine:${v.patient_id}:%`)).length, 0);
+  assert.equal(await mine(), undefined);
+});
+
+test("medicines stay hidden until identity is confirmed", async () => {
+  const r = await api("rafi", "GET", "/me/care");
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual([r.body.verified, r.body.medicines, r.body.reports], [false, [], []]);
+  assert.equal((await api("rafi", "PUT", `/me/medicines/${crypto.randomUUID()}`, { json: { is_on: false } })).status, 403);
+  assert.equal((await api("nurse", "GET", "/me/care")).status, 403);
+});
+
+test("the check-in after a visit opens a case when the patient feels worse", async () => {
+  const pid = (await me("fatima")).patient_id, d = await doctor("Nusrat");
+  const a: string = await atFreeTime(new Date(Date.now() - 24 * 3600_000), async (from, to) =>
+    (await db`insert into appointments (patient_id, doctor_id, starts_at, ends_at, status, serial_no) values (${pid}, ${d.id}, ${from}, ${to}, 'completed', 98) returning id`)[0].id);
+  try {
+    await runJobs();
+    if (Number(clock(0).slice(0, 2)) >= 10) assert.equal((await written(`check_in:${a}:%`)).length, 1); // sent from 10 in the morning
+    await db`insert into check_ins (appointment_id, patient_id) values (${a}, ${pid}) on conflict do nothing`;
+    const answer = (who: string, json: Json) => api(who, "POST", `/me/check-ins/${a}`, { json });
+    assert.equal((await answer("sara", { answer: "worse" })).status, 404);
+    assert.equal((await answer("fatima", { answer: "better" })).body.case_ref, null);
+    const worse = (await answer("fatima", { answer: "worse", note: "Synthetic: not improving" })).body;
+    const [e] = await db`select urgency, patient_id from escalations where ref = ${worse.case_ref}`;
+    assert.deepEqual([e.urgency, e.patient_id], ["urgent", pid]);
+    const red = (await answer("fatima", { answer: "better", note: "but I have chest pain" })).body;
+    assert.match(red.warning, /999/);
+    assert.equal((await db`select urgency from escalations where ref = ${red.case_ref}`)[0].urgency, "emergency");
+    assert.equal((await api("nurse", "GET", `/patients/${pid}`)).body.check_ins[0].note, "but I have chest pain");
+  } finally {
+    await db`delete from appointments where id = ${a}`;
+  }
+});
+
+test("a question reaches only the chosen side, and is repeated once after a day", async () => {
+  const pid = (await me("sara")).patient_id, contacts = (await api("sara", "GET", "/me/contacts")).body;
+  const hasan = contacts.find((c: Json) => c.name?.includes("Hasan"));
+  assert.ok(hasan?.available);
+  const read = async (who: string) => (await api(who, "GET", `/messages/${pid}`)).body as Json[];
+  const ask = (text: string, to: Json) => api("sara", "POST", `/messages/${pid}`, { json: { text, ...to } });
+  const has = async (who: string, text: string) => (await read(who)).some((m) => m.body === text);
+  await db`update messages set answered_at = now() where patient_id = ${pid} and from_patient`;
+
+  const secret = `For the doctor ${Date.now()}`, toDoctor = { side: "doctor", doctor_id: hasan.doctor_id };
+  const m = await ask(secret, toDoctor);
+  assert.equal(m.status, 201, m.text);
+  assert.deepEqual([await has("dr.hasan", secret), await has("nurse", secret), await has("reception", secret), await has("admin", secret)], [true, false, false, false]);
+  assert.deepEqual((await written(`question:${m.body.id}:%`)).map((x) => x.recipient), ["dr.hasan@demo.example.com"]);
+  await ask("One more thing", toDoctor);
+  assert.equal((await db`select 1 from outbox_events where event_type = 'question_waiting' and dedupe_key like ${`question:${m.body.id + 1}:%`}`).length, 0);
+
+  const bill = `For the admin ${Date.now()}`;
+  assert.equal((await ask(bill, { side: "admin" })).status, 201);
+  assert.deepEqual([await has("admin", bill), await has("nurse", bill), await has("dr.hasan", bill)], [true, false, false]);
+  assert.equal((await api("auditor", "GET", `/messages/${pid}`)).status, 403);
+  const [stranger] = await db`insert into doctors (full_name, title, specialty_id) select 'Dr. Not Booked', 'Test', min(id) from specialties returning id`;
+  try {
+    assert.equal((await ask("Hello", { side: "doctor", doctor_id: stranger.id })).status, 403);
+  } finally {
+    await db`delete from doctors where id = ${stranger.id}`;
+  }
+
+  await db`update messages set created_at = now() - interval '25 hours' where id = ${m.body.id}`;
+  await runJobs();
+  await runJobs();
+  assert.equal((await written(`question_late:${m.body.id}:%`)).length, 1);
+  assert.equal((await api("dr.hasan", "POST", `/messages/${pid}`, { json: { text: "Synthetic answer" } })).status, 201);
+  assert.equal((await db`select 1 from messages where patient_id = ${pid} and side = 'doctor' and from_patient and answered_at is null`).length, 0);
+  assert.equal((await api("admin", "POST", `/messages/${pid}/answered`)).status, 200);
+
+  const red = await ask("I have chest pain", { side: "admin" });
+  assert.match(red.body.warning, /999/);
+  await api("admin", "POST", `/messages/${pid}/answered`);
+});
+
+test("phone and video appointments: reminder, private link, and a task when no link can be made", async () => {
+  const d = await doctor("Imran"), pid = (await me("ahmed")).patient_id;
+  const book = async (mode: string, skip: number) => (await api("ahmed", "POST", "/appointments", { json: { doctor_id: d.id, starts_at: await freeSlot(d.id, skip), mode } }));
+  const phone = await book("phone", 20), video = await book("video", 24);
+  assert.deepEqual([phone.status, phone.body.mode, video.status, video.body.mode], [201, "phone", 201, "video"], phone.text + video.text);
+  const id = video.body.id;
+  try {
+    assert.match((await written(`appointment_confirmed:${id}:%`))[0].body, /video call/);
+    const own = await db`insert into doctors (full_name, title, specialty_id) select 'Dr. Call Test', 'Test', min(id) from specialties returning id`; // free at any hour
+    await db`update appointments set status = 'cancelled' where patient_id = ${pid} and starts_at < now() + interval '30 minutes' and ends_at > now() and status = 'confirmed'`;
+    await db`update appointments set doctor_id = ${own[0].id}, starts_at = now() + interval '10 minutes', ends_at = now() + interval '30 minutes' where id = ${phone.body.id}`;
+    await runJobs();
+    await runJobs();
+    assert.deepEqual((await written(`call:${phone.body.id}:%`)).map((x) => x.event_type), ["call_soon_phone"]);
+
+    const link = async (who: string, query = "") => (await api(who, "GET", `/appointments${query}`)).body.find((a: Json) => a.id === id)?.call_link;
+    const [{ starts_at }] = await db`select starts_at from appointments where id = ${id}`, on = day(0), query = `?start=${on}&end=${day(40)}`;
+    await db`insert into video_calls (appointment_id, link, starts_at) values (${id}, 'https://meet.google.com/abc-defg-hij', ${starts_at})
+      on conflict (appointment_id) do update set link = excluded.link, starts_at = excluded.starts_at`;
+    assert.equal(await link("ahmed"), "https://meet.google.com/abc-defg-hij");
+    assert.equal(await link("reception", query), null);
+    // After a move the old link is hidden until n8n has moved the event too.
+    await db`update video_calls set starts_at = starts_at - interval '1 hour', attempts = 2, next_attempt_at = now() where appointment_id = ${id}`;
+    assert.equal(await link("ahmed"), null);
+    await runJobs(); // n8n does not run in this test
+    const [v] = await db`select attempts, last_error from video_calls where appointment_id = ${id}`;
+    assert.equal(v.attempts, 3);
+    assert.ok(!v.last_error.includes("http"));
+    assert.equal((await db`select 1 from tasks where kind = 'video_link' and patient_id = ${pid} and status = 'open'`).length, 1);
+  } finally {
+    await db`delete from tasks where kind = 'video_link'`;
+    await db`delete from appointments where id in ${db([phone.body.id, id])}`;
+    await db`delete from doctors where full_name = 'Dr. Call Test'`;
+  }
 });

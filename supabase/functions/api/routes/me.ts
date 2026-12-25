@@ -122,6 +122,7 @@ endpoint(me, "GET", "/me/notifications", { access: "signed-in" }, async ({ tx, u
         and not exists (select 1 from intake_forms f where f.patient_id = a.patient_id and f.created_at > now() - interval '90 days')`)) add("Complete intake form", "ইনটেক ফর্ম পূরণ করুন", "/app/intake");
     if ((n = await count(tx`select count(*) as n from documents where patient_id = ${pid} and shared_with_patient and viewed_at is null`))) add(`New report available (${n})`, `নতুন রিপোর্ট (${n})`, "/app/records");
     if ((n = await count(tx`select count(*) as n from messages where patient_id = ${pid} and not from_patient and read_at is null`))) add(`${n} unread message(s)`, `${n}টি অপঠিত বার্তা`, "/app/messages");
+    if (await count(tx`select count(*) as n from check_ins where patient_id = ${pid} and answer is null and asked_at > now() - interval '7 days'`)) add("Tell us how you are after your visit", "ভিজিটের পর কেমন আছেন জানান", "/app/care", true);
     for (const f of await tx`select due_date from follow_ups where patient_id = ${pid} and status = 'pending' and due_date <= current_date + 14`) {
       const due = dayText(f.due_date).slice(0, 6);
       add(`Book your follow-up (due ${due})`, `ফলো-আপ বুক করুন (${due})`, "/doctors");
@@ -132,7 +133,8 @@ endpoint(me, "GET", "/me/notifications", { access: "signed-in" }, async ({ tx, u
     add(`${n} open clinical case(s)`, `${n}টি খোলা ক্লিনিক্যাল কেস`, user.role === "admin" ? "/app" : "/app/escalations", true);
   }
   if (user.role === "receptionist" && (n = await count(tx`select count(*) as n from tasks where status = 'open' and assigned_role = 'receptionist'`))) add(`${n} open task(s)`, `${n}টি কাজ বাকি`, "/app");
-  if (["receptionist", "nurse"].includes(user.role) && (n = await count(tx`select count(*) as n from messages where from_patient and read_at is null`))) add(`${n} unread message(s)`, `${n}টি অপঠিত বার্তা`, "/app/messages");
+  if (user.role !== "auditor" && (n = await count(tx`select count(*) as n from messages where from_patient and read_at is null
+      and ${user.role === "doctor" ? tx`side = 'doctor' and doctor_id = ${user.doctor_id}` : tx`side = ${user.role === "admin" ? "admin" : "staff"}`}`))) add(`${n} unread message(s)`, `${n}টি অপঠিত বার্তা`, "/app/messages");
   if (user.role === "admin") {
     if ((n = await count(tx`select count(*) as n from outbox_events where status = 'dead'`))) add(`${n} notification(s) could not be delivered`, `${n}টি নোটিফিকেশন পাঠানো যায়নি`, "/app/automation", true);
     if ((n = await count(tx`select count(*) as n from kb_documents where status = 'pending'`))) add(`${n} document(s) waiting for approval`, `${n}টি ডকুমেন্ট অনুমোদনের অপেক্ষায়`, "/app/knowledge");

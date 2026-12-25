@@ -49,7 +49,7 @@ endpoint(patients, "GET", "/patients/:id", { access: "signed-in" }, async ({ tx,
   const mayReadClinical = await patientAccess(tx, user, id, true).then(() => true, (ex) => { if (ex instanceof ApiError) return false; throw ex; });
   const basic = {
     patient, clinical_access: mayReadClinical,
-    appointments: await tx`select a.id, a.starts_at, a.status, a.visit_type, d.full_name as doctor
+    appointments: await tx`select a.id, a.starts_at, a.status, a.visit_type, a.mode, d.full_name as doctor
       from appointments a join doctors d on d.id = a.doctor_id where a.patient_id = ${patient.id} order by a.starts_at desc limit 50`,
   };
   if (!mayReadClinical) return basic;
@@ -64,12 +64,15 @@ endpoint(patients, "GET", "/patients/:id", { access: "signed-in" }, async ({ tx,
   const followUps = await tx`select f.id, f.due_date, f.status, f.note_enc, d.full_name as doctor
     from follow_ups f join doctors d on d.id = f.doctor_id where f.patient_id = ${patient.id} order by f.due_date desc`;
   const intake = await tx`select id, status, answers_enc, needs_attention, created_at, reviewed_at from intake_forms where patient_id = ${patient.id} order by created_at desc limit 10`;
+  const checkIns = await tx`select k.appointment_id as id, k.answer, k.note_enc, k.answered_at, d.full_name as doctor from check_ins k
+    join appointments a on a.id = k.appointment_id join doctors d on d.id = a.doctor_id where k.patient_id = ${patient.id} and k.answer is not null order by k.answered_at desc limit 20`;
   await audit(tx, user, "record.viewed", "patient", patient.id);
   return {
     ...basic, documents,
     consultations: await Promise.all(consultations.map(async ({ notes_enc, ...x }) => ({ ...x, notes: await dec(notes_enc) }))),
     prescriptions: await Promise.all(prescriptions.map(async ({ content_enc, ...x }) => ({ ...x, ...await decJson(content_enc) }))),
     follow_ups: await Promise.all(followUps.map(async ({ note_enc, ...x }) => ({ ...x, note: await dec(note_enc) }))),
+    check_ins: await Promise.all(checkIns.map(async ({ note_enc, ...x }) => ({ ...x, note: await dec(note_enc) }))),
     intake: await Promise.all(intake.map(async ({ answers_enc, ...x }) => ({ ...x, answers: await decJson(answers_enc) }))),
   };
 });

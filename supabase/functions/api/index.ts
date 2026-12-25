@@ -9,6 +9,7 @@ import { dispatchSoon } from "./notify.ts";
 import { admin } from "./routes/admin.ts";
 import { appointments } from "./routes/appointments.ts";
 import { automation } from "./routes/automation.ts";
+import { care } from "./routes/care.ts";
 import { clinical } from "./routes/clinical.ts";
 import { comms } from "./routes/comms.ts";
 import { knowledge } from "./routes/knowledge.ts";
@@ -41,6 +42,6 @@ app.onError((ex, c) => {
 });
 app.notFound((c) => c.json({ detail: "Not found" }, 404));
 
-for (const routes of [publicInfo, me, appointments, patients, clinical, comms, knowledge, admin, automation]) app.route("/", routes);
+for (const routes of [publicInfo, me, appointments, patients, clinical, care, comms, knowledge, admin, automation]) app.route("/", routes);
 
 Deno.serve(app.fetch);

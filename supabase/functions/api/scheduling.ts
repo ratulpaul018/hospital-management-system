@@ -29,6 +29,8 @@ export function whenText(at: Date): string {
   const p = parts(whenFormat, at);
   return `${p.weekday} ${p.day} ${p.month} ${p.year}, ${p.hour}:${p.minute} ${p.dayPeriod}`;
 }
+/** "10:00 AM" */
+export const timeText = (at: Date) => whenText(at).split(", ")[1];
 /** "23 Dec 2026" */
 export function dayText(day: string): string {
   const p = parts(new Intl.DateTimeFormat("en-US", { timeZone: "UTC", day: "2-digit", month: "short", year: "numeric" }), new Date(`${day}T00:00:00Z`));
@@ -50,7 +52,7 @@ export async function nextFreeWeek(tx: Tx, doctorId: string): Promise<Date[]> {
 
 export async function notifyAbout(tx: Tx, appointmentId: string, event: string, suffix = "") {
   const a = await one(tx`select a.*, d.full_name as doctor from appointments a join doctors d on d.id = a.doctor_id where a.id = ${appointmentId}`);
-  await notifyPatient(tx, a.patient_id, event, `${event}:${appointmentId}${suffix}`, { doctor: a.doctor, when: whenText(a.starts_at), serial: a.serial_no });
+  await notifyPatient(tx, a.patient_id, event, `${event}:${appointmentId}${suffix}`, { doctor: a.doctor, when: whenText(a.starts_at), serial: a.serial_no, mode: a.mode });
 }
 
 /** Locks the doctor's day, re-checks the slot, then writes. The exclusion constraint is the final guard. */
@@ -72,10 +74,12 @@ async function writeSlot(tx: Tx, doctorId: string, startsAt: Date, save: (tx: Tx
   }
 }
 
-export async function book(tx: Tx, user: User, patientId: string, doctorId: string, startsAt: Date, visitType = "Consultation", source = "web"): Promise<Row> {
+export async function book(tx: Tx, user: User, patientId: string, doctorId: string, startsAt: Date, visitType = "Consultation", source = "web", mode = "clinic"): Promise<Row> {
+  if (mode === "video" && !config.videoEnabled) throw new ApiError(422, "Video appointments are not available yet.");
+  if (mode === "phone" && !(await one(tx`select phone from patients where id::text = ${patientId}`))?.phone) throw new ApiError(422, "Add a phone number first, so the doctor can call.");
   const appt = await writeSlot(tx, doctorId, startsAt, (inner, end, serial) => one(inner`
-    insert into appointments (patient_id, doctor_id, starts_at, ends_at, visit_type, serial_no, source, created_by)
-    values (${patientId}, ${doctorId}, ${startsAt}, ${end}, ${visitType}, ${serial}, ${source}, ${user.id}) returning id, starts_at, serial_no, status`));
+    insert into appointments (patient_id, doctor_id, starts_at, ends_at, visit_type, serial_no, source, created_by, mode)
+    values (${patientId}, ${doctorId}, ${startsAt}, ${end}, ${visitType}, ${serial}, ${source}, ${user.id}, ${mode}) returning id, starts_at, serial_no, status, mode`));
   await audit(tx, user, "appointment.booked", "appointment", appt.id, { source });
   await notifyAbout(tx, appt.id, "appointment_confirmed");
   return appt;

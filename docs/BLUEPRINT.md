@@ -62,6 +62,12 @@ A language model may raise the urgency. It can never lower it. Cases that nobody
 
 **Notifications:** the event is saved in the same database step as the booking. The backend hands it to n8n straight away, with the every-minute schedule as backup, n8n sends it and reports back. Messages that are ready together go to n8n in one call. Failures are retried up to five times with growing pauses, then shown to the administrator.
 
+**After a visit:** when a doctor signs a prescription with reminder times, the patient gets an email at each time. It names no medicine; the name and dose show after sign-in on the page My care, where the patient can mark a dose as taken or turn a reminder off. Voiding the prescription stops its reminders. The day after a visit the patient is asked "better, the same or worse?". "Worse" opens an urgent case, and red-flag words open an emergency case.
+
+**Questions:** a patient writes to one doctor they have booked with, to the nurses and front desk, or to the administrators. Only that side can read it. That side gets an email, and one more after 24 hours without an answer. Red-flag words open an emergency case whoever the message was for. The AI never answers these questions.
+
+**Phone and video appointments:** for a phone appointment the doctor calls the patient. For video, the n8n workflow keeps a Google Calendar event with a Meet link in step with the appointment. The event has no patient name, and only the patient and the doctor see the link.
+
 **Knowledge (RAG):** upload, approval by a second person, split into sections, keyword search plus optional meaning search. Answers use only approved, unexpired documents that the reader's role may see, and name the source. With no good source, the assistant says it does not know and offers a person.
 
 ## 5. AI agents
@@ -91,7 +97,11 @@ erDiagram
   doctors ||--o{ appointments : sees
   appointments ||--o| consultations : has
   appointments ||--o| reviews : gets
+  appointments ||--o| check_ins : "asked after"
+  appointments ||--o| video_calls : has
   consultations ||--o{ prescriptions : creates
+  prescriptions ||--o{ medicine_reminders : sets
+  medicine_reminders ||--o{ medicine_doses : "taken as"
   patients ||--o{ follow_ups : has
   patients ||--o{ documents : has
   patients ||--o{ intake_forms : fills
@@ -112,7 +122,7 @@ All addresses start with `https://YOUR-REF.supabase.co/functions/v1/api`.
 | Group | Purpose |
 |---|---|
 | `/public` | Clinic details, doctors, free times, services |
-| `/me` | Profile, consent, identity check, reminders |
+| `/me` | Profile, consent, identity check, reminders, My care, medicines, check-ins |
 | `/appointments` | List, book, move, status, review |
 | `/patients`, `/documents`, `/intake` | Records, files, intake forms |
 | `/clinical` | Visit notes, prescriptions, follow-ups |
@@ -138,13 +148,14 @@ All addresses start with `https://YOUR-REF.supabase.co/functions/v1/api`.
 
 ## 9. Testing
 - 126 safety checks in English, Bangla and Banglish.
-- 60 end-to-end tests against a local Supabase: access per role, false tokens, double booking, prescriptions, emergency handling, prompt injection, request limits, knowledge approval, uploads up to 10 MB, identity codes and the schedule.
-- 32 screens opened in a browser as each kind of user.
+- 65 end-to-end tests against a local Supabase: access per role, false tokens, double booking, prescriptions, emergency handling, prompt injection, request limits, knowledge approval, uploads up to 10 MB, identity codes and the schedule.
+- 32 screens opened in a browser as each kind of user, and the version 3 patient care screens as patient, doctor and administrator.
 - Compared with version 1: free times are the same in 200 random schedules, the safety rules give the same levels for 20,000 random messages, and each version can read what the other encrypted.
-- The four n8n workflows in a real n8n (2.50.20) together with the backend: delivery, failures and retries, a repeated call, test mode, a stopped schedule and a backend that does not answer. A test mail server stood in for Gmail.
+- The n8n workflow in a real n8n (2.50.20) together with the backend: delivery, failures and retries, a repeated call, test mode, a stopped schedule and a backend that does not answer. A test mail server stood in for Gmail.
+- Its video steps in the same way: making, moving and removing a video link, and Google not answering. A stand-in took the place of Google Calendar.
 - Asking the AI provider, with a stand-in.
 
-**Not tested yet:** a real Supabase cloud project, a real Vercel deployment, a paid AI provider, sending through a real Gmail account, a real SMS gateway, Google sign-in, voice input, and many users at the same time.
+**Not tested yet:** a real Supabase cloud project, a real Vercel deployment, a paid AI provider, importing through n8n's own page, sending through a real Gmail account, making a link in a real Google Calendar and joining the call, a real SMS gateway, Google sign-in, voice input, and many users at the same time.
 
 ## 10. Milestones
 
@@ -153,7 +164,8 @@ All addresses start with `https://YOUR-REF.supabase.co/functions/v1/api`.
 | Version 1: everything above, on a server with Docker | Replaced |
 | Version 2: backend on Supabase, website on Vercel | Built and tested on one computer |
 | Go live with test data on your Supabase and Vercel | Needs your accounts |
-| Version 3: automatic messages through n8n | Built and tested on one computer. Import the files in `n8n/` |
+| Version 3: automatic messages through n8n | Built and tested on one computer. Import the file in `n8n/` |
+| Version 3: reminders, care after a visit, questions, phone and video | Built and tested on one computer |
 | Medical and legal sign-off, staff training | Needs your clinic |
 | Pilot with a small group of patients | After sign-off |
-| Later ideas: WhatsApp, phone calls, reading scanned reports, payments | Not started |
+| Later ideas: WhatsApp, automatic phone calls, reading scanned reports, payments | Not started |

@@ -52,7 +52,10 @@ const Prescription = z.object({
   items: z.array(z.object({
     medicine: z.string().min(1).max(200), dose: z.string().min(1).max(100), frequency: z.string().min(1).max(100),
     duration: z.string().min(1).max(100), instructions: z.string().max(300).default(""),
-  })).min(1).max(30),
+    /** Reminder times at the clinic's clock and for how many days. Only the doctor sets them. */
+    times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a time such as 08:00")).max(6).default([]).transform((t) => [...new Set(t)].sort()),
+    days: z.number().int().min(1).max(365).nullish().transform((d) => d ?? null),
+  }).refine((x) => (x.times.length > 0) === (x.days !== null), { path: ["reminders"], message: "Give both the times and the number of days, or neither." })).min(1).max(30),
   advice: z.string().max(3000).default(""),
 });
 doctorEndpoint("POST", "/clinical/visits/:id/prescriptions", { body: Prescription, status: 201 }, async ({ tx, user, id, body }) => {
@@ -74,8 +77,13 @@ async function myPrescription(tx: Tx, user: User, id: string): Promise<Row> {
 doctorEndpoint("POST", "/clinical/prescriptions/:id/sign", {}, async ({ tx, user, id }) => {
   const x = await myPrescription(tx, user, id);
   if (x.status !== "draft") throw new ApiError(409, "This prescription is already signed.");
-  const sha256 = createHash("sha256").update(await dec(x.content_enc)).digest("hex");
+  const content = await dec(x.content_enc), sha256 = createHash("sha256").update(content).digest("hex");
   await tx`update prescriptions set status = 'signed', signed_at = now(), signed_by = ${user.id}, content_sha256 = ${sha256} where id = ${x.id}`;
+  const items = (JSON.parse(content) as { items: { times?: string[]; days?: number | null }[] }).items;
+  for (const [i, { times, days }] of items.entries()) { // the period runs from now for exactly that many days, so no dose is lost or added
+    if (times?.length && days) await tx`insert into medicine_reminders (prescription_id, item_no, patient_id, times, ends_at)
+      values (${x.id}, ${i}, ${x.patient_id}, ${times}::time[], now() + make_interval(days => ${days}))`;
+  }
   await audit(tx, user, "prescription.signed", "prescription", x.id, { sha256 });
   return { ok: true };
 });
