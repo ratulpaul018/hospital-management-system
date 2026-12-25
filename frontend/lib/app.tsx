@@ -6,7 +6,7 @@ import { bn } from "./bn";
 export type Role = "patient" | "doctor" | "receptionist" | "nurse" | "admin" | "auditor";
 export type Me = { id: string; email: string; full_name: string; role: Role; patient_id: string | null; doctor_id: string | null; identity_verified: boolean;
   profile: null | Record<string, string | null>; consents: null | Record<string, boolean> };
-export type Config = { timezone: string; clinic: { name: string; phone: string; address: string; emergency_number: string }; ai_enabled: boolean; ai_provider: string; demo: boolean };
+export type Config = { timezone: string; clinic: { name: string; phone: string; address: string; emergency_number: string }; ai_enabled: boolean; ai_provider: string; demo: boolean; video_enabled?: boolean };
 // Both are public by design. Supabase's secret key must never be in the website.
 export const SUPABASE_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").replace(/\/+$/, ""), SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
 // The API returns plain JSON rows; pages read the fields they show.
@@ -114,6 +114,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [config, supabase, me, ready, mfaNeeded, loadError, lang, dark, country, zone, api, loadMe]);
   return <C.Provider value={value}>{children}</C.Provider>;
 }
+
+/** "20:00" -> "8:00 PM", the clinic's own clock. */
+export const clock = (time: string, lang: "en" | "bn") => new Intl.DateTimeFormat(lang === "bn" ? "bn-BD" : "en-GB", { timeZone: "UTC", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(`1970-01-01T${time.slice(0, 5)}:00Z`));
 
 /** Loads data and reloads on demand. */
 export function useLoad<T = Row>(path: string | null, every = 0) {

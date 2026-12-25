@@ -10,44 +10,83 @@ import { one, type Row, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { type Call, endpoint, parse } from "../http.ts";
 import { provider } from "../llm.ts";
-import { consent, sameSecret } from "../notify.ts";
+import { consent, notifySide, sameSecret } from "../notify.ts";
 import { check } from "../safety.ts";
 
 export const comms = new Hono();
 const Text = z.object({ text: z.string().min(1).max(2000) });
 
 // ---------- secure messages ----------
-async function threadAccess(tx: Tx, user: User, patientId: string): Promise<void> {
-  if (user.role === "admin" || user.role === "auditor") throw new ApiError(403, "Your role does not allow this action.");
-  await patientAccess(tx, user, patientId, false);
-}
+/** A patient has one thread with each side: the front desk and nurses, one doctor, or the administrators. Nobody else can open it. */
+type Side = { side: "staff" | "doctor" | "admin"; doctor_id: string | null };
+const Choice = z.object({ side: z.enum(["staff", "doctor", "admin"]).default("staff"), doctor_id: z.uuid().nullish() });
 
-endpoint(comms, "GET", "/messages", { access: ["doctor", "nurse", "receptionist"] }, ({ tx, user }) =>
-  tx`select p.id as patient_id, p.full_name, max(m.created_at) as last_at, count(*) filter (where m.from_patient and m.read_at is null) as unread
+async function thread(tx: Tx, user: User, patientId: string, choice: unknown): Promise<Side> {
+  if (user.role === "auditor") throw new ApiError(403, "Your role does not allow this action.");
+  await patientAccess(tx, user, patientId, false);
+  if (user.role === "doctor") return { side: "doctor", doctor_id: user.doctor_id };
+  if (user.role !== "patient") return { side: user.role === "admin" ? "admin" : "staff", doctor_id: null };
+  const { side, doctor_id } = await parse(Choice, choice);
+  if (side !== "doctor") return { side, doctor_id: null };
+  if (!doctor_id || !await one(tx`select 1 from appointments where patient_id::text = ${patientId} and doctor_id = ${doctor_id} limit 1`)) throw new ApiError(403, "You can ask a doctor after you have booked with them.");
+  return { side, doctor_id };
+}
+const inThread = (tx: Tx, patientId: string, s: Side) => tx`m.patient_id::text = ${patientId} and m.side = ${s.side} and m.doctor_id is not distinct from ${s.doctor_id}::uuid`;
+
+endpoint(comms, "GET", "/messages", { access: ["doctor", "nurse", "receptionist", "admin"] }, ({ tx, user }) =>
+  tx`select p.id as patient_id, p.full_name, max(m.created_at) as last_at, count(*) filter (where m.from_patient and m.read_at is null) as unread,
+      count(*) filter (where m.from_patient and m.answered_at is null) as waiting
     from messages m join patients p on p.id = m.patient_id
-    ${user.role === "doctor" ? tx`where exists (select 1 from appointments a where a.patient_id = p.id and a.doctor_id = ${user.doctor_id})` : tx``}
+    where ${user.role === "doctor" ? tx`m.side = 'doctor' and m.doctor_id = ${user.doctor_id}` : tx`m.side = ${user.role === "admin" ? "admin" : "staff"}`}
     group by p.id order by last_at desc limit 100`);
 
-endpoint(comms, "GET", "/messages/:id", { access: "signed-in" }, async ({ tx, user, id }) => {
-  await threadAccess(tx, user, id);
-  await tx`update messages set read_at = now() where patient_id::text = ${id} and read_at is null and from_patient = ${user.role !== "patient"}`;
-  const list = await tx`select m.id, m.from_patient, m.body_enc, m.created_at, u.full_name as sender, u.role
-    from messages m join users u on u.id = m.sender_id where m.patient_id::text = ${id} order by m.id limit 500`;
+/** The people this patient can ask. A side without an active account cannot answer, so it is marked as not available. */
+endpoint(comms, "GET", "/me/contacts", { access: ["patient"] }, async ({ tx, user }) => {
+  if (!user.patient_id) return [];
+  return await tx`select c.*, coalesce(x.unread, 0) as unread, x.last_at from (
+      select 'doctor' as side, d.id as doctor_id, d.full_name as name, (u.is_active and u.role = 'doctor') is true as available, 0 as place
+        from doctors d left join users u on u.id = d.user_id where exists (select 1 from appointments a where a.doctor_id = d.id and a.patient_id = ${user.patient_id})
+      union all select 'staff', null, null, exists (select 1 from users where is_active and role in ('nurse', 'receptionist')), 1
+      union all select 'admin', null, null, exists (select 1 from users where is_active and role = 'admin'), 2) c
+    left join lateral (select count(*) filter (where not m.from_patient and m.read_at is null) as unread, max(m.created_at) as last_at from messages m
+      where m.patient_id = ${user.patient_id} and m.side = c.side and m.doctor_id is not distinct from c.doctor_id) x on true
+    where c.available or x.last_at is not null order by c.place, c.name`;
+});
+
+endpoint(comms, "GET", "/messages/:id", { access: "signed-in" }, async ({ tx, user, id, c }) => {
+  const s = await thread(tx, user, id, c.req.query());
+  await tx`update messages m set read_at = now() where ${inThread(tx, id, s)} and m.read_at is null and m.from_patient = ${user.role !== "patient"}`;
+  const list = await tx`select m.id, m.from_patient, m.body_enc, m.created_at, m.answered_at, u.full_name as sender, u.role
+    from messages m join users u on u.id = m.sender_id where ${inThread(tx, id, s)} order by m.id limit 500`;
   return await Promise.all(list.map(async ({ body_enc, ...m }) => ({ ...m, body: await dec(body_enc) })));
 });
 
-endpoint(comms, "POST", "/messages/:id", { access: "signed-in", body: Text, status: 201, limit: ({ user }) => rateLimit("msg", user!.id, 30, 60) }, async ({ tx, user, id, body }) => {
-  await threadAccess(tx, user, id);
+endpoint(comms, "POST", "/messages/:id", { access: "signed-in", body: Text.extend(Choice.shape), status: 201, limit: ({ user }) => rateLimit("msg", user!.id, 30, 60) }, async ({ tx, user, id, body }) => {
+  const s = await thread(tx, user, id, body), asking = user.role === "patient";
   if (!await one(tx`select 1 from patients where id::text = ${id}`)) throw new ApiError(404, "Patient not found");
-  const m = await one(tx`insert into messages (patient_id, sender_id, from_patient, body_enc) values (${id}, ${user.id}, ${user.role === "patient"}, ${await enc(body.text)}) returning id`);
+  const m = await one(tx`insert into messages (patient_id, sender_id, from_patient, body_enc, side, doctor_id)
+    values (${id}, ${user.id}, ${asking}, ${await enc(body.text)}, ${s.side}, ${s.doctor_id}) returning id`);
   let warning: string | null = null;
-  const v = check(body.text);
-  if (user.role === "patient" && v.level === "emergency") { // the same red-flag rules watch every channel
-    const opened = await openCase({ tx, user, text: body.text, verdict: v, conversationId: null }, "emergency");
-    warning = say(user.language, "emergency", { n: await emergencyNumber(tx), ref: opened.ref });
-  }
-  await audit(tx, user, "message.sent", "patient", id);
+  if (asking) {
+    const v = check(body.text);
+    if (v.level === "emergency") { // the same red-flag rules watch every channel, whoever the question is for
+      const opened = await openCase({ tx, user, text: body.text, verdict: v, conversationId: null }, "emergency");
+      warning = say(user.language, "emergency", { n: await emergencyNumber(tx), ref: opened.ref });
+    }
+    const { first } = await one(tx`select min(m.id) as first from messages m where ${inThread(tx, id, s)} and m.from_patient and m.answered_at is null`);
+    // One email for each run of unanswered questions: the key holds the oldest one.
+    if (!await notifySide(tx, s, "question_waiting", `question:${first}`) && !warning) throw new ApiError(409, "Nobody can answer here at the moment. Please choose someone else.");
+  } else await tx`update messages m set answered_at = now() where ${inThread(tx, id, s)} and m.from_patient and m.answered_at is null`;
+  await audit(tx, user, "message.sent", "patient", id, { side: s.side });
   return { id: m.id, warning };
+});
+
+/** For a message that needs no reply, such as "thank you". */
+endpoint(comms, "POST", "/messages/:id/answered", { access: ["doctor", "nurse", "receptionist", "admin"] }, async ({ tx, user, id }) => {
+  const s = await thread(tx, user, id, {});
+  await tx`update messages m set answered_at = now() where ${inThread(tx, id, s)} and m.from_patient and m.answered_at is null`;
+  await audit(tx, user, "message.closed", "patient", id);
+  return { ok: true };
 });
 
 // ---------- assistant ----------

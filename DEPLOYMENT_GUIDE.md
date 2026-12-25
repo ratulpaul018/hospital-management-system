@@ -11,7 +11,7 @@
 
 > **Do steps 1 to 5 before you merge version 2 or change Vercel.** The website of version 2 needs the new backend. Steps 1 to 5 only add things, so a live version 1 site keeps working while you do them.
 
-You need [Node.js 24](https://nodejs.org), your Supabase project and your Vercel project. In the commands, `YOUR-REF` is the 20 letters in your Supabase address: `https://YOUR-REF.supabase.co`. Run them in the `version 2` folder:
+You need [Node.js 24](https://nodejs.org), your Supabase project and your Vercel project. In the commands, `YOUR-REF` is the 20 letters in your Supabase address: `https://YOUR-REF.supabase.co`. Run them in the folder of the newest version:
 
 ```powershell
 npm install
@@ -31,8 +31,8 @@ In Supabase open **SQL Editor**, paste the file and press **Run**:
 
 | Your project | Run |
 |---|---|
-| Version 1 already uses it | `supabase/migrations/0003_supabase_backend.sql`, then `0004_automatic_messages.sql` |
-| New and empty | `0001_schema.sql`, then `0002_reference_data.sql`, then `0003_supabase_backend.sql`, then `0004_automatic_messages.sql` |
+| Version 1 already uses it | `supabase/migrations/0003_supabase_backend.sql`, then `0004_automatic_messages.sql`, then `0005_patient_care.sql` |
+| New and empty | `0001_schema.sql`, then `0002_reference_data.sql`, then `0003_supabase_backend.sql`, then `0004_automatic_messages.sql`, then `0005_patient_care.sql` |
 
 Existing data is not changed.
 
@@ -119,13 +119,13 @@ Open `https://YOUR-REF.supabase.co/functions/v1/api/public/health`. It must show
 
 ### Step 9. Connect n8n
 
-Follow **[n8n/README.md](n8n/README.md)**. It lists every click, from importing the four workflow files to the first test email.
+Follow **[n8n/README.md](n8n/README.md)**. It lists every click, from importing the workflow file to the first test email.
 
 **Until n8n is connected, no message is sent:** booking confirmations, reminders, email alerts about clinical cases, the health check and the daily summary. Clinical cases still appear at once on the staff dashboards, so someone must watch them.
 
 Notifications wait in the queue. Anything that has waited more than a day is marked as undelivered when n8n is connected, so patients do not receive a flood of old messages.
 
-**Moving a live version 2 site to version 3:** run `supabase/migrations/0004_automatic_messages.sql` in the SQL Editor, then `npm run deploy -- YOUR-REF`, and only then connect n8n.
+**Moving a live version 2 site to version 3:** run `supabase/migrations/0004_automatic_messages.sql` and then `0005_patient_care.sql` in the SQL Editor, then `npm run deploy -- YOUR-REF`. Do this before the new website goes live, and connect n8n last.
 
 ---
 
@@ -216,5 +216,6 @@ The second one creates data and works only with the local trial running.
 - [ ] A security test by an independent person.
 - [ ] Two-step sign-in is required for staff.
 - [ ] Backups run daily and one restore has been practised.
-- [ ] A native speaker has checked the Bangla text, on the website and in the messages (`supabase/migrations/0002` and `0004`).
+- [ ] A native speaker has checked the Bangla text, on the website and in the messages (`supabase/migrations/0002`, `0004` and `0005`).
+- [ ] A doctor has approved the medicine reminders and the question sent the day after a visit.
 - [ ] No demo accounts exist on the live site.

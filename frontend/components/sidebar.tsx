@@ -5,14 +5,14 @@ import { useState } from "react";
 import { useApp, type Role } from "@/lib/app";
 import { Cross, Icon, type IconName } from "@/components/icons";
 
-const ICONS: Record<string, IconName> = { Overview: "overview", Patients: "user", Doctors: "user", Appointments: "calendar", "AI Assistant": "spark", Messages: "message", Reports: "report", "Intake form": "form", Settings: "settings", Escalations: "alert", "Live chats": "message", Knowledge: "book", Users: "users", "Clinic setup": "clinic", Automation: "bolt", "Audit log": "shield" };
+const ICONS: Record<string, IconName> = { Overview: "overview", Patients: "user", Doctors: "user", Appointments: "calendar", "AI Assistant": "spark", Messages: "message", Reports: "report", "Intake form": "form", "My care": "heart", Settings: "settings", Escalations: "alert", "Live chats": "message", Knowledge: "book", Users: "users", "Clinic setup": "clinic", Automation: "bolt", "Audit log": "shield" };
 const NAV: Record<Role | "visitor", [string, string][]> = {
   visitor: [["Overview", "/"], ["Doctors", "/doctors"], ["Appointments", "/book"], ["AI Assistant", "/assistant"], ["Messages", "/app/messages"], ["Reports", "/app/records"], ["Settings", "/app/settings"]],
-  patient: [["Overview", "/app"], ["Appointments", "/app/appointments"], ["AI Assistant", "/app/assistant"], ["Messages", "/app/messages"], ["Reports", "/app/records"], ["Intake form", "/app/intake"], ["Settings", "/app/settings"]],
+  patient: [["Overview", "/app"], ["My care", "/app/care"], ["Appointments", "/app/appointments"], ["AI Assistant", "/app/assistant"], ["Messages", "/app/messages"], ["Reports", "/app/records"], ["Intake form", "/app/intake"], ["Settings", "/app/settings"]],
   doctor: [["Overview", "/app"], ["Patients", "/app/patients"], ["Appointments", "/app/appointments"], ["Escalations", "/app/escalations"], ["AI Assistant", "/app/assistant"], ["Messages", "/app/messages"], ["Knowledge", "/app/knowledge"], ["Settings", "/app/settings"]],
   nurse: [["Overview", "/app"], ["Patients", "/app/patients"], ["Appointments", "/app/appointments"], ["Escalations", "/app/escalations"], ["Live chats", "/app/chats"], ["Messages", "/app/messages"], ["Knowledge", "/app/knowledge"], ["Settings", "/app/settings"]],
   receptionist: [["Overview", "/app"], ["Patients", "/app/patients"], ["Appointments", "/app/appointments"], ["Live chats", "/app/chats"], ["Messages", "/app/messages"], ["Knowledge", "/app/knowledge"], ["Settings", "/app/settings"]],
-  admin: [["Overview", "/app"], ["Patients", "/app/patients"], ["Appointments", "/app/appointments"], ["Users", "/app/users"], ["Clinic setup", "/app/setup"], ["Knowledge", "/app/knowledge"], ["Automation", "/app/automation"], ["Audit log", "/app/audit"], ["Settings", "/app/settings"]],
+  admin: [["Overview", "/app"], ["Patients", "/app/patients"], ["Appointments", "/app/appointments"], ["Messages", "/app/messages"], ["Users", "/app/users"], ["Clinic setup", "/app/setup"], ["Knowledge", "/app/knowledge"], ["Automation", "/app/automation"], ["Audit log", "/app/audit"], ["Settings", "/app/settings"]],
   auditor: [["Automation", "/app/automation"], ["Audit log", "/app/audit"], ["Knowledge", "/app/knowledge"], ["Settings", "/app/settings"]],
 };
 

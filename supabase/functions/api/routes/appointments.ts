@@ -21,9 +21,10 @@ async function owned(tx: Tx, user: User, id: string): Promise<Row> {
 
 const Range = z.object({ start: z.iso.date().optional(), end: z.iso.date().optional() });
 endpoint(appointments, "GET", "/appointments", { access: ["patient", "doctor", "receptionist", "nurse", "admin"] }, async ({ tx, user, c }) => {
-  const list = tx`select a.id, a.patient_id, a.doctor_id, a.starts_at, a.ends_at, a.visit_type, a.status, a.serial_no, a.source,
+  const list = tx`select a.id, a.patient_id, a.doctor_id, a.starts_at, a.ends_at, a.visit_type, a.status, a.serial_no, a.source, a.mode,
     p.full_name as patient, p.phone, p.identity_verified_at is not null as verified, d.full_name as doctor, s.name as specialty, s.name_bn as specialty_bn,
-    exists (select 1 from reviews r where r.appointment_id = a.id) as reviewed
+    exists (select 1 from reviews r where r.appointment_id = a.id) as reviewed,
+    ${user.role === "patient" || user.role === "doctor" ? tx`(select v.link from video_calls v where v.appointment_id = a.id and v.starts_at = a.starts_at)` : tx`null`} as call_link
     from appointments a join patients p on p.id = a.patient_id join doctors d on d.id = a.doctor_id join specialties s on s.id = d.specialty_id`;
   if (user.role === "patient") return user.patient_id ? await tx`${list} where a.patient_id = ${user.patient_id} order by a.starts_at desc limit 200` : [];
   const { start = clinicDay(), end } = await parse(Range, c.req.query());
@@ -32,11 +33,11 @@ endpoint(appointments, "GET", "/appointments", { access: ["patient", "doctor", "
     ${user.role === "doctor" ? tx`and a.doctor_id = ${user.doctor_id}` : tx``} order by a.starts_at limit 1000`;
 });
 
-const Booking = z.object({ doctor_id: z.string(), starts_at: Instant, visit_type: z.enum(["Consultation", "Follow-up", "Review"]).default("Consultation"), patient_id: z.string().nullish() });
+const Booking = z.object({ doctor_id: z.string(), starts_at: Instant, visit_type: z.enum(["Consultation", "Follow-up", "Review"]).default("Consultation"), mode: z.enum(["clinic", "phone", "video"]).default("clinic"), patient_id: z.string().nullish() });
 endpoint(appointments, "POST", "/appointments", { access: ["patient", "receptionist", "nurse", "admin"], body: Booking, status: 201 }, async ({ tx, user, body: b }) => {
-  if (user.role === "patient") return await book(tx, user, ownPatient(user), b.doctor_id, b.starts_at, b.visit_type, "web");
+  if (user.role === "patient") return await book(tx, user, ownPatient(user), b.doctor_id, b.starts_at, b.visit_type, "web", b.mode);
   if (!b.patient_id || !await one(tx`select 1 from patients where id::text = ${b.patient_id}`)) throw new ApiError(422, "Choose a patient.");
-  return await book(tx, user, b.patient_id, b.doctor_id, b.starts_at, b.visit_type, "front_desk");
+  return await book(tx, user, b.patient_id, b.doctor_id, b.starts_at, b.visit_type, "front_desk", b.mode);
 });
 
 endpoint(appointments, "POST", "/appointments/:id/reschedule", { access: "signed-in", body: z.object({ starts_at: Instant }) }, async ({ tx, user, id, body }) =>
