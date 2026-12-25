@@ -8,7 +8,7 @@ import { one } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { bytesValue, documentBytes, fileType, readFile, readForm } from "../files.ts";
 import { endpoint, parse } from "../http.ts";
-import { notifyStaff } from "../notify.ts";
+import { notifyClinicians, notifyPatient } from "../notify.ts";
 import { check } from "../safety.ts";
 import { whenText } from "../scheduling.ts";
 
@@ -85,6 +85,7 @@ endpoint(patients, "POST", "/patients/:id/documents", { access: ["doctor", "nurs
   if (!mime) throw new ApiError(415, "Only PDF, PNG and JPEG files are accepted.");
   const d = await one(tx`insert into documents (patient_id, kind, title, filename, mime, size_bytes, content_enc, shared_with_patient, uploaded_by)
     values (${id}, ${kind}, ${title}, ${file.name}, ${mime}, ${file.data.length}, ${bytesValue(tx, await encBytes(file.data))}, ${share}, ${user.id}) returning id`);
+  if (share) await notifyPatient(tx, id, "report_ready", `report:${d.id}`);
   await audit(tx, user, "document.uploaded", "document", d.id, { shared: share });
   return d;
 });
@@ -94,6 +95,7 @@ endpoint(patients, "POST", "/documents/:id/share", { access: ["doctor", "nurse"]
   if (!d) throw new ApiError(404, "Document not found");
   await patientAccess(tx, user, d.patient_id, true);
   await tx`update documents set shared_with_patient = true where id = ${d.id}`;
+  await notifyPatient(tx, d.patient_id, "report_ready", `report:${d.id}`);
   await audit(tx, user, "document.shared", "document", d.id);
   return { ok: true };
 });
@@ -120,7 +122,7 @@ endpoint(patients, "POST", "/intake", { access: ["patient"], body: Intake, statu
   if (emergency) {
     const opened = await one(tx`insert into escalations (patient_id, urgency, detected_by, matched, summary_enc, sla_due_at)
       values (${patientId}, 'emergency', 'rules', ${v.matched}, ${await encJson({ messages: [`From intake form: ${body.reason}`] })}, now() + interval '5 minutes') returning id, ref, sla_due_at`);
-    await notifyStaff(tx, ["doctor", "nurse"], "escalation_alert", `esc:${opened.id}:emergency`, { ref: opened.ref, urgency: "emergency", when: whenText(opened.sla_due_at) });
+    await notifyClinicians(tx, `esc:${opened.id}:emergency`, { ref: opened.ref, urgency: "emergency", when: whenText(opened.sla_due_at) });
   }
   await audit(tx, user, "intake.submitted", "intake_form", f.id);
   return { id: f.id, emergency };

@@ -1,0 +1,394 @@
+{
+  "name": "HMS 1 - Deliver notifications",
+  "nodes": [
+    {
+      "id": "about",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -300,
+        -340
+      ],
+      "parameters": {
+        "content": "## 1. Deliver notifications\nSupabase sends up to 25 ready-written messages here in one call. This workflow emails them and reports each result back.\n\n**Before you publish:** open **Settings** and fill in `test_email`. While `test_mode` is true, every email goes to that address, whoever it is meant for.",
+        "width": 420,
+        "height": 200
+      }
+    },
+    {
+      "id": "about-failures",
+      "name": "About failures",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        760,
+        340
+      ],
+      "parameters": {
+        "content": "## If an email fails\nSupabase is told the reason and tries again after 2, 4, 8 and 16 minutes. After five attempts it shows as undelivered on the Automation page.\n\nA message that was already sent is never sent twice: it is only reported again.",
+        "width": 460,
+        "height": 200
+      }
+    },
+    {
+      "id": "new-messages",
+      "name": "New messages",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -280,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "hms-notifications",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "hms-notifications"
+    },
+    {
+      "id": "settings",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -60,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "set-api_url",
+              "name": "api_url",
+              "value": "https://lchzgkcciydvnbkfnhql.supabase.co/functions/v1/api",
+              "type": "string"
+            },
+            {
+              "id": "set-test_mode",
+              "name": "test_mode",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "set-test_email",
+              "name": "test_email",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "prepare",
+      "name": "Prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Decides what happens to each message: send, already sent, or refuse.\nconst settings = $('Settings').first().json;\nconst events = $('New messages').first().json.body?.events ?? [];\nconst sent = $getWorkflowStaticData('global').sent ?? {};\nconst testing = settings.test_mode !== false;   // anything except a clear \"false\" counts as test mode\n\nreturn events.map((e) => {\n  const item = { id: e.id, to: testing ? settings.test_email : e.recipient,\n    subject: testing ? `[TEST, for ${e.recipient}] ${e.subject}` : e.subject, body: e.body, action: 'send', error: null };\n  if (sent[e.id]) item.action = 'already';\n  else if (e.channel !== 'email') { item.action = 'refuse'; item.error = `${e.channel} is not set up in n8n`; }\n  else if (testing && !settings.test_email) { item.action = 'refuse'; item.error = 'n8n is in test mode, but test_email is empty in Settings'; }\n  return { json: item };\n});"
+      }
+    },
+    {
+      "id": "what-to-do-",
+      "name": "What to do?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        380,
+        0
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "is-send",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "send",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Send"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "is-already",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "already",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Already sent"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "is-refuse",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "refuse",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Refuse"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "send-email",
+      "name": "Send email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        620,
+        -140
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.body }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "mark-as-sent",
+      "name": "Mark as sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        -220
+      ],
+      "parameters": {
+        "jsCode": "// Remembers what was sent for three days, so a repeated call cannot email the patient again.\nconst memory = $getWorkflowStaticData('global');\nconst now = Date.now();\nmemory.sent = Object.fromEntries(Object.entries(memory.sent ?? {}).filter(([, at]) => now - at < 3 * 86400000));\nreturn $input.all().map((_, i) => {\n  const { id } = $('Prepare').itemMatching(i).json;\n  memory.sent[id] = now;\n  return { json: { event_id: id, status: 'delivered' }, pairedItem: i };\n});"
+      }
+    },
+    {
+      "id": "mark-as-failed",
+      "name": "Mark as failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        -40
+      ],
+      "parameters": {
+        "jsCode": "const reason = (e) => String(e?.message ?? e?.description ?? e ?? 'The email could not be sent').slice(0, 400);\nreturn $input.all().map((item, i) => ({ json: { event_id: $('Prepare').itemMatching(i).json.id, status: 'failed', error: reason(item.json.error) }, pairedItem: i }));"
+      }
+    },
+    {
+      "id": "mark-the-rest",
+      "name": "Mark the rest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        620,
+        100
+      ],
+      "parameters": {
+        "jsCode": "return $input.all().map((item, i) => ({ json: item.json.action === 'already'\n  ? { event_id: item.json.id, status: 'delivered' }\n  : { event_id: item.json.id, status: 'failed', error: item.json.error }, pairedItem: i }));"
+      }
+    },
+    {
+      "id": "report-result",
+      "name": "Report result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.api_url }}/automation/n8n/callback",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "New messages": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Prepare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare": {
+      "main": [
+        [
+          {
+            "node": "What to do?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "What to do?": {
+      "main": [
+        [
+          {
+            "node": "Send email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark the rest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark the rest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send email": {
+      "main": [
+        [
+          {
+            "node": "Mark as sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark as failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as sent": {
+      "main": [
+        [
+          {
+            "node": "Report result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as failed": {
+      "main": [
+        [
+          {
+            "node": "Report result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark the rest": {
+      "main": [
+        [
+          {
+            "node": "Report result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Dhaka",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none"
+  },
+  "pinData": {}
+}

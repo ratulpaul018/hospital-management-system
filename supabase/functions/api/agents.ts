@@ -11,7 +11,7 @@ import { decJson, encJson } from "./crypto.ts";
 import { one, type Row, setting, type Tx } from "./db.ts";
 import { ApiError } from "./errors.ts";
 import { askJson, mask, provider } from "./llm.ts";
-import { notifyStaff } from "./notify.ts";
+import { notifyClinicians, notifyStaff } from "./notify.ts";
 import { answer, coverage, type Source, stem, terms } from "./rag.ts";
 import { BOOKING, check, clearNo, pattern, unsafeOutput, type Verdict, verdict } from "./safety.ts";
 import { book, clinicDay, dayText, nextFreeWeek, setStatus, whenText } from "./scheduling.ts";
@@ -340,7 +340,7 @@ export async function openCase(s: CaseInput, urgency: "emergency" | "urgent"): P
     opened = await one(tx`insert into escalations (conversation_id, patient_id, urgency, detected_by, matched, summary_enc, sla_due_at)
       values (${s.conversationId}, ${s.user?.patient_id ?? null}, ${urgency}, ${v.detected_by}, ${v.matched}, ${await encJson({ messages: [s.text] })}, now() + make_interval(mins => ${minutes})) returning *`);
   }
-  await notifyStaff(tx, ["doctor", "nurse"], "escalation_alert", `esc:${opened.id}:${urgency}`, { ref: opened.ref, urgency, when: whenText(opened.sla_due_at) });
+  await notifyClinicians(tx, `esc:${opened.id}:${urgency}`, { ref: opened.ref, urgency, when: whenText(opened.sla_due_at) });
   await audit(tx, s.user, "escalation.opened", "escalation", opened.id, { urgency, detected_by: v.detected_by });
   return opened;
 }

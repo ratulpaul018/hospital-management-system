@@ -8,7 +8,8 @@ import { one, type Row, setting, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { endpoint } from "../http.ts";
 import { provider } from "../llm.ts";
-import { whenText } from "../scheduling.ts";
+import { notifyStaff } from "../notify.ts";
+import { notifyAbout, whenText } from "../scheduling.ts";
 
 export const admin = new Hono();
 const ADMIN = ["admin" as const];
@@ -83,9 +84,16 @@ endpoint(admin, "POST", "/admin/doctors/:id/time-off", { access: ["admin", "rece
   const from = new Date(body.starts_at), to = new Date(body.ends_at);
   if (to <= from) throw new ApiError(422, "The end must be after the start.");
   await tx`insert into doctor_time_off (doctor_id, starts_at, ends_at) values (${id}, ${from}, ${to})`;
-  const clash = await one(tx`select count(*) as n from appointments where doctor_id::text = ${id} and status = 'confirmed' and starts_at < ${to} and ends_at > ${from}`);
+  const clashes = await tx`select id, starts_at from appointments where doctor_id::text = ${id} and status = 'confirmed' and starts_at < ${to} and ends_at > ${from} order by starts_at`;
+  for (const a of clashes) await notifyAbout(tx, a.id, "doctor_unavailable", `:${Math.floor(a.starts_at.getTime() / 1000)}`);
+  if (clashes.length) {
+    const { full_name } = await one(tx`select full_name from doctors where id::text = ${id}`);
+    const title = `Move ${clashes.length} appointment(s): ${full_name} is away from ${whenText(from)}`;
+    const task = await one(tx`insert into tasks (kind, title) values ('reschedule', ${title}) returning id`);
+    await notifyStaff(tx, ["receptionist"], "staff_task", `task:${task.id}`, { title });
+  }
   await audit(tx, user, "doctor.time_off", "doctor", id);
-  return { appointments_to_move: clash.n };
+  return { appointments_to_move: clashes.length };
 });
 
 endpoint(admin, "GET", "/admin/services", { access: ADMIN }, ({ tx }) => tx`select * from services order by name`);
