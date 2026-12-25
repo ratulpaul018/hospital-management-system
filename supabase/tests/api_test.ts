@@ -285,6 +285,61 @@ test("prices come from the database", async () => {
   assert.match((await (await Chat.open()).say("price of laser hair reduction")).text, /ask the front desk/);
 });
 
+test("the price button shows the whole list, and a doctor's name shows only that doctor", async () => {
+  const c = await Chat.open();
+  const all = (await c.press(await c.say("hello"), "Services and prices")).text;
+  assert.ok(all.includes("ECG") && all.includes("Mole check") && all.includes("Hasan"), all);
+  assert.match((await c.say("services and prices")).text, /ECG/);
+  const one = (await c.say("What is the fee of Dr. Hasan?")).text;
+  assert.ok(one.includes("Hasan") && !one.includes("Rahman"), one);
+});
+
+test("naming a specialist starts a booking, and a plain where-question finds the address", async () => {
+  const r = await (await Chat.open()).say("I want to see a cardiologist");
+  assert.equal(r.agent, "appointment");
+  assert.ok(r.quick_replies.some((q: Json) => q.label.includes("Mahmud")));
+  assert.match((await (await Chat.open()).say("Where is the clinic?")).text, /Dhanmondi/);
+  assert.match((await (await Chat.open()).say("ক্লিনিক কোথায়?")).text, /ধানমন্ডি/);
+});
+
+test("without doctors the assistant says that booking is not open", async () => {
+  const active = (await db`update doctors set is_active = false where is_active returning id`).map((d) => d.id);
+  try {
+    assert.match((await (await Chat.open()).say("Book an appointment", "go:book")).text, /no doctor is listed/);
+  } finally {
+    await db`update doctors set is_active = true where id = any(${active})`;
+  }
+});
+
+test("deleting the demo data removes what was made with it and nothing else", async () => {
+  const counts = async () => (await db`select (select count(*) from doctors)::int as doctors, (select count(*) from doctor_schedules)::int as schedules, (select count(*) from services)::int as services,
+    (select count(*) from patients)::int as patients, (select count(*) from appointments)::int as visits, (select count(*) from prescriptions)::int as prescriptions, (select count(*) from follow_ups)::int as follow_ups,
+    (select count(*) from messages)::int as messages, (select count(*) from intake_forms)::int as forms, (select count(*) from kb_documents)::int as documents, (select count(*) from kb_chunks)::int as chunks,
+    (select count(*) from outbox_events where event_type <> 'question_waiting')::int as notifications, (select value from app_settings where key = 'clinic') as clinic`)[0];
+  const run = async (name: string) => { await db.unsafe(await Deno.readTextFile(`supabase/demo/${name}-demo.sql`)); };
+  await run("delete"); // in case an earlier run stopped halfway
+  const before = await counts();
+  await run("load");
+  try {
+    await assert.rejects(run("load"), /already loaded/);
+    // A real account books a demo doctor and gets a signed prescription, a follow-up and an intake form for that visit.
+    const pid = (await me("fatima")).patient_id, demo = await doctor("Sohel");
+    const booked = await api("reception", "POST", "/appointments", { json: { doctor_id: demo.id, patient_id: pid, starts_at: await freeSlot(demo.id, 40) } });
+    assert.equal(booked.status, 201, booked.text);
+    assert.equal((await written(`appointment_confirmed:${booked.body.id}:%`)).length, 1);
+    const [{ id: signer }] = await db`select id from users where email = 'dr.hasan@demo.example.com'`;
+    const [c] = await db`insert into consultations (appointment_id, patient_id, doctor_id, notes_enc) values (${booked.body.id}, ${pid}, ${demo.id}, 'x') returning id`;
+    await db`insert into prescriptions (consultation_id, patient_id, doctor_id, status, content_enc, signed_at, signed_by) values (${c.id}, ${pid}, ${demo.id}, 'signed', 'x', now(), ${signer})`;
+    await db`insert into follow_ups (patient_id, doctor_id, appointment_id, due_date) values (${pid}, ${demo.id}, ${booked.body.id}, current_date + 30)`;
+    await db`insert into intake_forms (patient_id, appointment_id, answers_enc) values (${pid}, ${booked.body.id}, 'x')`;
+  } finally {
+    await run("delete");
+  }
+  assert.deepEqual(await counts(), { ...before, forms: before.forms + 1 }); // the real person's form is kept
+  await db`delete from intake_forms where answers_enc = 'x'`;
+  await assert.rejects(db`delete from prescriptions where status = 'signed'`, /cannot be deleted/); // the lock is back on
+});
+
 test("internal documents stay internal", async () => {
   assert.equal((await (await Chat.open("sara")).say("What does the front desk handbook say about verifying photo ID?")).sources.length, 0);
   const found = async (audience: string) => (await api("reception", "POST", "/knowledge/test", { json: { text: "What does the handbook say about verifying photo ID", audience } })).body.some((x: Json) => x.title.includes("handbook"));

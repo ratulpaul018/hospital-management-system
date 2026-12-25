@@ -38,11 +38,13 @@ const INTENTS: [Intent, RegExp][] = ([ // first match wins
   ["intake", String.raw`intake|registration form|\bforms?\b|ইনটেক|ফর্ম`],
   ["price", PRICE],
   ["admin", String.raw`\b(invoice|receipt|bill|refund|certificate|complain\w*|copy of|update my (phone|address|name))\b|রসিদ|বিল|সার্টিফিকেট|অভিযোগ`],
-  ["availability", String.raw`\b(available|availability|free (slot|time)s?|next (slot|time)|which doctors?|doctors? list|when is dr|chamber)\b|কখন বসেন|কোন ডাক্তার|খালি সময়|kokhon bos`],
+  ["availability", String.raw`\b(available|availability|free (slot|time)s?|next (slot|time)|which doctors?|doctors? list|when is dr|chamber|(cardiolog|dermatolog|gyna?ecolog|neurolog)ists?|pa?ediatricians?|specialists?|(skin|heart|child|children's) doctors?)\b|কখন বসেন|কোন ডাক্তার|খালি সময়|kokhon bos`],
   ["book", BOOKING],
   ["greeting", String.raw`^\W*(hi|hello|hey|salam|assalamu?\s*alaikum|good (morning|evening|afternoon)|হ্যালো|হাই|সালাম|আসসালামু আলাইকুম)\W*$`],
 ] as [Intent, string][]).map(([intent, p]) => [intent, pattern(p.normalize("NFC"))]);
 const PRICE_WORD = pattern(PRICE.normalize("NFC"));
+/** Words that ask for the whole price list, or that fit every doctor, so they must not narrow the list. */
+const LIST_WORD = pattern(String.raw`^(services?|list|all|dr|সেবা|সেবার|তালিকা|ডা)$`);
 
 const AGENT_FOR: Record<Intent, Agent> = {
   greeting: "receptionist", human: "receptionist", book: "appointment", manage: "appointment", availability: "appointment",
@@ -155,7 +157,8 @@ async function prices(s: Turn): Promise<Reply> {
   const services = await s.tx`select name, name_bn, price_bdt from services where is_active order by name`;
   const doctors = await s.tx`select d.full_name as name, sp.name as spec, sp.name_bn as spec_bn, fee_bdt from doctors d
     join specialties sp on sp.id = d.specialty_id where d.is_active order by d.full_name`;
-  const words = terms(s.text.normalize("NFC")).filter((w) => !PRICE_WORD.test(w));
+  // The menu button sends its own label as the text; that is not a search.
+  const words = s.action ? [] : terms(s.text.normalize("NFC")).filter((w) => !PRICE_WORD.test(w) && !LIST_WORD.test(w));
   const items = [
     ...services.map((x) => ({ label: either(s, x.name, x.name_bn || x.name), price: x.price_bdt, search: `${x.name} ${x.name_bn}` })),
     ...doctors.map((x) => ({ label: `${x.name} (${say(s.lang, "fee")})`, price: x.fee_bdt, search: `${x.name} ${x.spec} ${x.spec_bn} consultation doctor fee ডাক্তার পরামর্শ` })),
@@ -242,7 +245,7 @@ async function appointment(s: Turn): Promise<Reply> {
   if (chosen) {
     return { reply: say(s.lang, "doctor", { x: name(chosen) }), quick: doctors.filter((d) => d.specialty_id === chosen.id).map((d) => button(d.full_name, `doctor:${d.id}`)) };
   }
-  if (!specialties.length) return { reply: say(s.lang, "unknown"), quick: [human(s)] };
+  if (!specialties.length) return { reply: say(s.lang, "no_doctors"), quick: [human(s)] };
   return { reply: say(s.lang, "specialty"), quick: specialties.map((x) => button(name(x), `specialty:${x.id}`)) };
 }
 
