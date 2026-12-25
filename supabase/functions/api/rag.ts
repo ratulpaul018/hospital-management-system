@@ -17,13 +17,21 @@ export const ACCESS: Record<string, string[]> = {
   auditor: ["clinic_info", "internal"],
 };
 const MIN_COSINE = 0.62, MIN_COVERAGE = 0.5;
-const STOP = new Set(("a an the is are was were be do does did i you we they it my your our me to of in on at for and or with from can could would should will what when where which who how why please tell about have has there this that any if want need know get clinic hospital hello hi ki ki? er e ta ache koto kothay kokhon ami amar apnader apnar ki ভাই আমি আমার আপনাদের আপনার কি কী কত কোথায় কখন আছে এর এ টা একটু জানতে চাই বলুন হবে করে করতে ক্লিনিক ক্লিনিকের").split(" "));
+const STOP = new Set(("a an the is are was were be do does did i you we they it my your our me to of in on at for and or with from can could would should will what when where which who how why please tell about have has there this that any if want need know get clinic hospital hello hi ki ki? er e ta ache koto kothay kokhon ami amar apnader apnar ki ভাই আমি আমার আপনাদের আপনার কি কী কত কোথায় কখন আছে এর এ টা একটু জানতে চাই বলুন হবে করে করতে করব কিভাবে কীভাবে ক্লিনিক ক্লিনিকের").split(" "));
 const WORDS = pattern(String.raw`[\w\u0980-\u09FF]+`, "gu");
 const BANGLA = /[\u0980-\u09FF]/;
+
+/** "Where is the clinic?" holds only common words, so without this there would be nothing to search for. */
+const WHERE = pattern(String.raw`\b(where|kothay)\b|কোথায়`.normalize("NFC"));
 
 export function terms(text: string): string[] {
   return [...new Set((text.toLowerCase().match(WORDS) ?? []).filter((w) => !STOP.has(w) && w.length > 1))];
 }
+function searchWords(query: string): string[] {
+  const words = terms(query);
+  return words.length || !WHERE.test(query.normalize("NFC")) ? words : [BANGLA.test(query) ? "ঠিকানা" : "address"];
+}
+
 export const stem = (w: string): string => w.length > 5 ? w.slice(0, Math.max(4, w.length - 3)) : w.length > 3 ? w.replace(/s+$/, "") : w;
 export function coverage(words: string[], text: string): number {
   const t = text.toLowerCase();
@@ -65,7 +73,7 @@ export type Source = { document_id: string; title: string; version: number; sour
 export type Passage = { text: string; score: number; source: Source };
 
 export async function retrieve(tx: Tx, query: string, role: string, top = 4): Promise<Passage[]> {
-  const words = terms(query);
+  const words = searchWords(query);
   const columns = tx`c.id, c.content, d.id as document_id, d.title, d.version, d.source_name`;
   const allowed = tx`from kb_chunks c join kb_documents d on d.id = c.document_id
     where d.status = 'approved' and (d.expires_at is null or d.expires_at >= current_date) and d.collection::text = any(${ACCESS[role] ?? ["clinic_info"]})`;
@@ -103,10 +111,11 @@ Rules:
 
 /** Quotes the most relevant sentences exactly as approved. Used when no language model is available. */
 export function bestPassage(query: string, text: string): string {
-  const body = text.slice(text.indexOf("\n") + 1), bangla = BANGLA.test(query), words = terms(query);
+  const body = text.slice(text.indexOf("\n") + 1), bangla = BANGLA.test(query), words = searchWords(query);
   const all = body.split(/(?<=[.!?।])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
   const same = all.filter((s) => BANGLA.test(s) === bangla), pool = same.length ? same : all;
-  const best = pool.map((s, i) => ({ i, c: coverage(words, s) })).sort((a, b) => b.c - a.c || a.i - b.i).slice(0, 3);
+  const scored = pool.map((s, i) => ({ i, c: coverage(words, s) })), matching = scored.filter((x) => x.c > 0);
+  const best = (matching.length ? matching : scored).sort((a, b) => b.c - a.c || a.i - b.i).slice(0, 3);
   return best.map((x) => x.i).sort((a, b) => a - b).map((i) => pool[i]).join(" ");
 }
 

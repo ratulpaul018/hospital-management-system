@@ -117,6 +117,12 @@ Open `https://YOUR-REF.supabase.co/functions/v1/api/public/health`. It must show
 5. In **Knowledge** add your opening hours, policies and FAQs. The author cannot approve their own document, and staff-only clinical documents need a doctor.
 6. Ask all staff to turn on two-step sign-in under **Settings**. Then set `STAFF_MFA_REQUIRED=true` in `supabase/.env.production` and run the `secrets set` command again. It is off until you do this.
 
+**Demo data for testing.** Without doctors, services and approved clinic information the AI assistant has nothing to offer or quote. To test before the real details are ready, open the Supabase SQL editor and run the text of `supabase/demo/load-demo.sql`. It adds 5 doctors, 8 services, 10 information texts, 4 patients and their visits, all marked "(Demo)". Demo patients have no email or phone, but a booking made by a real account with a demo doctor does send its messages.
+
+Before real patients use the site, run `supabase/demo/delete-demo.sql` the same way. It also deletes every booking, prescription, follow-up and question made with a demo doctor or demo patient. Real accounts, real doctors and the audit log stay.
+
+**How the assistant answers.** With `AI_PROVIDER=none` it follows fixed rules and quotes approved texts word for word. For questions in free wording, set `AI_PROVIDER` and its key (step 3).
+
 ### Step 9. Connect n8n
 
 Follow **[n8n/README.md](n8n/README.md)**. It lists every click, from importing the workflow file to the first test email.
@@ -218,4 +224,4 @@ The second one creates data and works only with the local trial running.
 - [ ] Backups run daily and one restore has been practised.
 - [ ] A native speaker has checked the Bangla text, on the website and in the messages (`supabase/migrations/0002`, `0004` and `0005`).
 - [ ] A doctor has approved the medicine reminders and the question sent the day after a visit.
-- [ ] No demo accounts exist on the live site.
+- [ ] The demo data is deleted: run `supabase/demo/delete-demo.sql` in the Supabase SQL editor. No demo doctors, services or accounts exist on the live site.
