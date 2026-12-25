@@ -31,8 +31,8 @@ In Supabase open **SQL Editor**, paste the file and press **Run**:
 
 | Your project | Run |
 |---|---|
-| Version 1 already uses it | Only `supabase/migrations/0003_supabase_backend.sql` |
-| New and empty | `0001_schema.sql`, then `0002_reference_data.sql`, then `0003_supabase_backend.sql` |
+| Version 1 already uses it | `supabase/migrations/0003_supabase_backend.sql`, then `0004_automatic_messages.sql` |
+| New and empty | `0001_schema.sql`, then `0002_reference_data.sql`, then `0003_supabase_backend.sql`, then `0004_automatic_messages.sql` |
 
 Existing data is not changed.
 
@@ -51,7 +51,7 @@ Open the new file `supabase/.env.production` in Notepad and fill in:
 | `SMTP_...` | Your mail account, for identity codes. **Use port 465**: Supabase blocks 25 and 587. For Gmail use an app password |
 | `AI_PROVIDER` | `none`, or `anthropic` or `openai` with its key. The default Claude model keeps request data for 30 days at Anthropic. Check that this fits your privacy policy |
 | `EMBEDDING_PROVIDER` | `none`, or `openai` for search by meaning |
-| `N8N_WEBHOOK_URL` | Leave empty until n8n is ready |
+| `N8N_WEBHOOK_URL` | Leave empty until step 9 |
 
 **Save this file's contents in a password manager.** Then send the settings to Supabase:
 
@@ -117,13 +117,15 @@ Open `https://YOUR-REF.supabase.co/functions/v1/api/public/health`. It must show
 5. In **Knowledge** add your opening hours, policies and FAQs. The author cannot approve their own document, and staff-only clinical documents need a doctor.
 6. Ask all staff to turn on two-step sign-in under **Settings**. Then set `STAFF_MFA_REQUIRED=true` in `supabase/.env.production` and run the `secrets set` command again. It is off until you do this.
 
-### Step 9. n8n, later
+### Step 9. Connect n8n
 
-The workflows in `n8n/` are the ones from version 1. **Until n8n is connected, these are not sent:** booking, change and cancellation confirmations, appointment and follow-up reminders, email alerts to staff about clinical cases and tasks, the undelivered-messages alert and the daily summary. Clinical cases still appear at once on the staff dashboards, so someone must watch them.
+Follow **[n8n/README.md](n8n/README.md)**. It lists every click, from importing the four workflow files to the first test email.
+
+**Until n8n is connected, no message is sent:** booking confirmations, reminders, email alerts about clinical cases, the health check and the daily summary. Clinical cases still appear at once on the staff dashboards, so someone must watch them.
 
 Notifications wait in the queue. Anything that has waited more than a day is marked as undelivered when n8n is connected, so patients do not receive a flood of old messages.
 
-To connect it, set `N8N_WEBHOOK_URL` and `N8N_SHARED_SECRET` in the backend settings (step 3). In the workflows of `n8n/cloud`, replace `__API__` with `https://YOUR-REF.supabase.co/functions/v1`.
+**Moving a live version 2 site to version 3:** run `supabase/migrations/0004_automatic_messages.sql` in the SQL Editor, then `npm run deploy -- YOUR-REF`, and only then connect n8n.
 
 ---
 
@@ -210,9 +212,9 @@ The second one creates data and works only with the local trial running.
 
 - [ ] A doctor in charge has reviewed and signed the emergency words, response times (5 minutes and 60 minutes) and test sentences. They are drafts: `supabase/functions/api/safety_rules.ts` and `supabase/tests/safety_cases.json`.
 - [ ] A lawyer has checked Bangladesh's data protection rules, where Supabase and the AI provider keep data, the consent text and how long records are kept.
-- [ ] n8n is connected, or someone watches the dashboard for clinical cases whenever the assistant is on.
+- [ ] n8n is connected and its test mode is off, or someone watches the dashboard for clinical cases whenever the assistant is on.
 - [ ] A security test by an independent person.
 - [ ] Two-step sign-in is required for staff.
 - [ ] Backups run daily and one restore has been practised.
-- [ ] A native speaker has checked the Bangla text.
+- [ ] A native speaker has checked the Bangla text, on the website and in the messages (`supabase/migrations/0002` and `0004`).
 - [ ] No demo accounts exist on the live site.

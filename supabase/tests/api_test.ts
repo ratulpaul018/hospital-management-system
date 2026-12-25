@@ -409,3 +409,82 @@ test("the schedule needs its secret and repeats alerts for cases nobody has take
   const [e] = await db`select id, level from escalations where conversation_id = ${c.id}`;
   assert.ok((await db`select 1 from outbox_events where dedupe_key like ${`esc:${e.id}:${e.level}%`}`).length > 0);
 });
+
+const runJobs = async () => {
+  const [{ secret }] = await db`select secret from private.scheduler`;
+  const r = await api(null, "POST", "/jobs/run", { headers: { "X-Scheduler-Secret": secret } });
+  assert.equal(r.status, 200, r.text);
+};
+const written = async (like: string) => await db`select event_type, status, subject, body, recipient from outbox_events where dedupe_key like ${like} order by created_at`;
+
+test("moving a visit, missing it and doctor time off each write their own message", async () => {
+  const d = await doctor("Imran"), pid = (await me("ahmed")).patient_id;
+  const booked = async (skip: number) => (await api("reception", "POST", "/appointments", { json: { doctor_id: d.id, patient_id: pid, starts_at: await freeSlot(d.id, skip) } })).body;
+  const a = await booked(12), b = await booked(14);
+  assert.equal((await api("reception", "POST", `/appointments/${a.id}/reschedule`, { json: { starts_at: await freeSlot(d.id, 16) } })).status, 200);
+  const [moved] = await written(`appointment_moved:${a.id}:%`);
+  assert.match(moved.body, /has moved to .*\/app\/appointments/s);
+  assert.equal((await api("reception", "POST", `/appointments/${a.id}/status`, { json: { status: "no_show" } })).status, 200);
+  assert.equal((await written(`appointment_missed:${a.id}:%`)).length, 1);
+  const off = { starts_at: b.starts_at, ends_at: new Date(Date.parse(b.starts_at) + 60_000).toISOString() };
+  try {
+    const r = await api("admin", "POST", `/admin/doctors/${d.id}/time-off`, { json: off });
+    assert.equal(r.body.appointments_to_move, 1, r.text);
+    assert.equal((await written(`doctor_unavailable:${b.id}:%`)).length, 1);
+    assert.ok((await api("reception", "GET", "/tasks")).body.some((t: Json) => t.kind === "reschedule" && t.title.includes("Imran")));
+  } finally {
+    await db`delete from doctor_time_off where doctor_id = ${d.id}`;
+  }
+});
+
+test("a shared report is announced once, without its title", async () => {
+  const p = (await me("sara")).patient_id;
+  const d = (await api("nurse", "POST", `/patients/${p}/documents`, { form: { title: "Secret title", kind: "other", file: new File(["%PDF-1.4 demo"], "a.pdf") } })).body;
+  assert.equal((await written(`report:${d.id}:%`)).length, 0);
+  for (let i = 0; i < 2; i++) assert.equal((await api("nurse", "POST", `/documents/${d.id}/share`)).status, 200);
+  const sent = await written(`report:${d.id}:%`);
+  assert.equal(sent.length, 1);
+  assert.ok(!`${sent[0].subject} ${sent[0].body}`.includes("Secret"));
+});
+
+test("the schedule writes form reminders, unread message notices and rating requests once", async () => {
+  const pid = (await me("fatima")).patient_id, [{ id: nurse }] = await db`select id from users where email = 'nurse@demo.example.com'`, d = await doctor("Nusrat");
+  const visit = async (starts: Date, status: string) => (await db`insert into appointments (patient_id, doctor_id, starts_at, ends_at, status, serial_no, created_at)
+    values (${pid}, ${d.id}, ${starts}, ${new Date(starts.getTime() + 60_000)}, ${status}, 99, now() - interval '9 days') returning id`)[0].id;
+  const soon = await visit(new Date(Date.now() + 30 * 3600_000), "confirmed"), past = await visit(new Date(Date.now() - 4 * 86400_000), "completed");
+  const away = await visit(new Date(Date.now() + 20 * 3600_000), "confirmed");
+  await db`insert into doctor_time_off (doctor_id, starts_at, ends_at) values (${d.id}, now() + interval '19 hours', now() + interval '21 hours')`;
+  await db`update messages set read_at = now() where patient_id = ${pid}`;
+  const [m] = await db`insert into messages (patient_id, sender_id, from_patient, body_enc, created_at) values (${pid}, ${nurse}, false, 'x', now() - interval '20 minutes') returning id`;
+  const [fresh] = await db`insert into messages (patient_id, sender_id, from_patient, body_enc) values (${(await me("rafi")).patient_id}, ${nurse}, false, 'x') returning id`;
+  try {
+    await runJobs();
+    await runJobs();
+    for (const key of [`intake:${soon}:%`, `rate:${past}:%`, `unread:${pid}:${m.id}:%`]) assert.equal((await written(key)).length, 1, key);
+    assert.equal((await written(`reminder:${away}:%`)).length, 0); // the doctor is away, so no reminder
+    assert.equal((await written(`intake:${away}:%`)).length, 0);
+    assert.equal((await written(`unread:%:${fresh.id}:%`)).length, 0); // not yet 15 minutes old
+  } finally {
+    await db`delete from appointments where id in ${db([soon, past, away])}`;
+    await db`delete from messages where id in ${db([m.id, fresh.id])}`;
+    await db`delete from doctor_time_off where doctor_id = ${d.id}`;
+  }
+});
+
+test("without a doctor or nurse, the administrators get the emergency alert", async () => {
+  const off = await db`update users set is_active = false where role in ('doctor', 'nurse') and is_active returning id`;
+  try {
+    const c = await Chat.open();
+    await c.say("I have chest pain");
+    const [e] = await db`select id from escalations where conversation_id = ${c.id}`;
+    assert.deepEqual((await written(`esc:${e.id}:emergency:%`)).map((x) => x.recipient), ["admin@demo.example.com"]);
+  } finally {
+    await db`update users set is_active = true where id in ${db(off.map((x) => x.id))}`;
+  }
+});
+
+test("every message text exists in English and Bangla, and no placeholder is left in what is sent", async () => {
+  const missing = await db`select event_type from notification_templates where event_type not in ('staff_task', 'escalation_alert') group by 1 having count(*) <> 2`;
+  assert.equal(missing.length, 0);
+  assert.equal((await db`select 1 from outbox_events where subject ~ '[{][a-z]+[}]' or body ~ '[{][a-z]+[}]'`).length, 0);
+});

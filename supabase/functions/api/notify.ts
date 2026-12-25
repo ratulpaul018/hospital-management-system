@@ -33,7 +33,7 @@ async function enqueue(tx: Tx, event: string, lang: string, channel: string, rec
   const template = await one(tx`select subject, body from notification_templates where event_type = ${event} and approved and language in (${lang}, 'en')
     order by (language = ${lang}) desc limit 1`);
   if (!template) return;
-  const all: Values = { clinic: (await setting(tx, "clinic"))?.name ?? "Clinic", ...values };
+  const all: Values = { clinic: (await setting(tx, "clinic"))?.name ?? "Clinic", site: config.siteUrls[0], ...values };
   const fill = (text: string) => Object.entries(all).reduce((t, [k, v]) => t.replaceAll(`{${k}}`, () => String(v)), text);
   await tx`insert into outbox_events (event_type, channel, recipient, subject, body, dedupe_key, status, last_error)
     values (${event}, ${channel}, ${recipient}, ${fill(template.subject).split(/\s+/).join(" ").trim()}, ${fill(template.body)}, ${dedupe}, ${skipped ? "skipped" : "pending"}, ${skipped})
@@ -57,7 +57,13 @@ export async function notifyStaff(tx: Tx, roles: string[], event: string, dedupe
   }
 }
 
-/** Sends due events to n8n. n8n reports the final result to /api/automation/n8n/callback. */
+/** Alerts doctors and nurses about a case, or the administrators while the clinic has no doctor or nurse account. */
+export async function notifyClinicians(tx: Tx, dedupe: string, values: Values): Promise<void> {
+  const anyone = await one(tx`select 1 from users where is_active and role in ('doctor', 'nurse') limit 1`);
+  await notifyStaff(tx, anyone ? ["doctor", "nurse"] : ["admin"], "escalation_alert", dedupe, values);
+}
+
+/** Sends due events to n8n, together in one call. n8n reports each result to /api/automation/n8n/callback. */
 export async function dispatch(): Promise<number> {
   if (!config.n8nWebhookUrl) return 0;
   const batch = await transaction(async (tx) => {
@@ -73,19 +79,21 @@ export async function dispatch(): Promise<number> {
                    order by (event_type = 'escalation_alert') desc, created_at limit 25 for update skip locked)
       returning id, event_type, channel, recipient, subject, body`;
   });
-  await Promise.all(batch.map(async (e) => {
-    try {
-      const r = await fetch(config.n8nWebhookUrl, {
-        method: "POST", signal: AbortSignal.timeout(10_000),
-        headers: { "Content-Type": "application/json", "X-HMS-Secret": config.n8nSecret },
-        body: JSON.stringify({ ...e, message: e.body, notification_id: e.id, idempotency_key: e.id }),
-      });
-      await r.body?.cancel();
-      if (!r.ok) throw new ApiError(r.status, `n8n answered with error ${r.status}`);
-    } catch (ex) { // a network error's own text contains the private webhook address
-      await transaction((tx) => recordResult(tx, e.id, false, ex instanceof ApiError ? ex.message : "n8n could not be reached"));
-    }
-  }));
+  if (!batch.length) return 0;
+  try {
+    const r = await fetch(config.n8nWebhookUrl, {
+      method: "POST", signal: AbortSignal.timeout(10_000),
+      headers: { "Content-Type": "application/json", "X-HMS-Secret": config.n8nSecret },
+      body: JSON.stringify({ events: batch }),
+    });
+    await r.body?.cancel();
+    if (!r.ok) throw new ApiError(r.status, `n8n answered with error ${r.status}`);
+  } catch (ex) { // a network error's own text contains the private webhook address
+    const reason = ex instanceof ApiError ? ex.message : "n8n could not be reached";
+    await transaction(async (tx) => {
+      for (const e of batch) await recordResult(tx, e.id, false, reason);
+    });
+  }
   return batch.length;
 }
 

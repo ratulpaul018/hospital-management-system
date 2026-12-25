@@ -27,7 +27,10 @@ async function summary(tx: Tx) {
   const today = tx`(now() at time zone ${config.timezone})::date`, visitDay = tx`(starts_at at time zone ${config.timezone})::date`;
   const counts = await one(tx`select (select count(*) from appointments where ${visitDay} = ${today} and status <> 'cancelled') as visits_today,
     (select count(*) from appointments where ${visitDay} = ${today} - 1 and status = 'completed') as completed_yesterday,
-    (select count(*) from escalations where status = 'open') as open_cases, (select count(*) from tasks where status = 'open') as open_tasks,
+    (select count(*) from escalations where status = 'open') as open_cases,
+    (select count(*) from escalations where status = 'open' and (level > 1 or sla_due_at < now())) as overdue_cases,
+    coalesce((select last_run > now() - interval '5 minutes' from private.scheduler), false) as scheduler_running,
+    (select count(*) from tasks where status = 'open') as open_tasks,
     (select count(*) from outbox_events where status = 'dead') as undelivered,
     (select count(*) from outbox_events where status = 'dead' and created_at > now() - interval '1 day') as undelivered_today,
     (select count(*) from kb_documents where status = 'approved' and expires_at < current_date + 14) as documents_expiring`);

@@ -1,0 +1,109 @@
+{
+  "name": "HMS 4 - Workflow error alert",
+  "nodes": [
+    {
+      "id": "about",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -300,
+        -300
+      ],
+      "parameters": {
+        "content": "## 4. Workflow error alert\nRuns by itself when another HMS workflow breaks.\n\n**Before you publish:** open **Settings** and fill in `alert_email`. Then, in workflows 1, 2 and 3, open the workflow settings and choose this workflow as the **Error workflow**.",
+        "width": 420,
+        "height": 200
+      }
+    },
+    {
+      "id": "a-workflow-broke",
+      "name": "A workflow broke",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -280,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "settings",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -60,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "set-alert_email",
+              "name": "alert_email",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "email-the-alert",
+      "name": "Email the alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        160,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.alert_email }}",
+        "subject": "=n8n workflow stopped with an error: {{ $('A workflow broke').first().json.workflow.name }}",
+        "emailType": "text",
+        "message": "={{ [\n  'Workflow: ' + $('A workflow broke').first().json.workflow.name,\n  'Step: ' + ($('A workflow broke').first().json.execution?.lastNodeExecuted ?? 'the start'),\n  'Time: ' + $now.setZone('Asia/Dhaka').toFormat('d LLL yyyy, h:mm a'),\n  'Details: ' + ($('A workflow broke').first().json.execution?.url ?? 'open Executions in n8n'),\n].join('\\n') }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "A workflow broke": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Email the alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Dhaka",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none"
+  },
+  "pinData": {}
+}

@@ -1,6 +1,6 @@
 # HealthCare AI: clinic website, dashboards, AI assistant and automation
 
-Version 2. **Supabase** runs the whole backend, **Vercel** runs the website, and **n8n** sends the notifications.
+Version 3. **Supabase** runs the whole backend, **Vercel** runs the website, and **n8n** sends the notifications.
 Start with **[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)**. The design is explained in [docs/BLUEPRINT.md](docs/BLUEPRINT.md).
 
 | Folder or file | What it is |
@@ -9,7 +9,7 @@ Start with **[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)**. The design is explain
 | `supabase/functions/api/` | The backend: one Supabase Edge Function with the API, AI agents, search and reminders (TypeScript) |
 | `supabase/migrations/` | Database tables, starting data and the every-minute schedule |
 | `supabase/tests/` | Safety and end-to-end tests |
-| `n8n/`, `infra/n8n/` | The n8n workflows. Unchanged from version 1 and not connected yet |
+| `n8n/` | Four workflow files to import into n8n, with steps in [n8n/README.md](n8n/README.md). `n8n/old/` and `infra/n8n/` are from version 1 and not used |
 | `scripts/` | Creates the settings file and deploys the backend |
 | `vercel.json` | Tells Vercel where the website is |
 | `website/` | An older one-page demo that runs only in the browser. Not part of the system |

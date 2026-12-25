@@ -48,7 +48,7 @@ export async function nextFreeWeek(tx: Tx, doctorId: string): Promise<Date[]> {
   return [];
 }
 
-async function notifyAbout(tx: Tx, appointmentId: string, event: string, suffix = "") {
+export async function notifyAbout(tx: Tx, appointmentId: string, event: string, suffix = "") {
   const a = await one(tx`select a.*, d.full_name as doctor from appointments a join doctors d on d.id = a.doctor_id where a.id = ${appointmentId}`);
   await notifyPatient(tx, a.patient_id, event, `${event}:${appointmentId}${suffix}`, { doctor: a.doctor, when: whenText(a.starts_at), serial: a.serial_no });
 }
@@ -88,7 +88,7 @@ export async function reschedule(tx: Tx, user: User, appt: Row, startsAt: Date):
     where id = ${appt.id} and status = 'confirmed' returning id, starts_at, serial_no, status`));
   if (!moved) throw new ApiError(409, "This appointment has just changed. Refresh and try again.");
   await audit(tx, user, "appointment.rescheduled", "appointment", appt.id);
-  await notifyAbout(tx, appt.id, "appointment_confirmed", `:${Math.floor(startsAt.getTime() / 1000)}`);
+  await notifyAbout(tx, appt.id, "appointment_moved", `:${Math.floor(startsAt.getTime() / 1000)}`);
   return moved;
 }
 
@@ -99,4 +99,5 @@ export async function setStatus(tx: Tx, user: User, appointmentId: string, statu
   await tx`update appointments set status = ${status}, updated_at = now() where id::text = ${appointmentId}`;
   await audit(tx, user, `appointment.${status}`, "appointment", appointmentId);
   if (status === "cancelled") await notifyAbout(tx, appointmentId, "appointment_cancelled");
+  if (status === "no_show") await notifyAbout(tx, appointmentId, "appointment_missed");
 }

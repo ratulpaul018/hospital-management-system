@@ -60,7 +60,7 @@ flowchart TD
 
 A language model may raise the urgency. It can never lower it. Cases that nobody takes are alerted again until level 5.
 
-**Notifications:** the event is saved in the same database step as the booking. The backend hands it to n8n straight away, with the every-minute schedule as backup, n8n sends it and reports back. Failures are retried up to five times with growing pauses, then shown to the administrator.
+**Notifications:** the event is saved in the same database step as the booking. The backend hands it to n8n straight away, with the every-minute schedule as backup, n8n sends it and reports back. Messages that are ready together go to n8n in one call. Failures are retried up to five times with growing pauses, then shown to the administrator.
 
 **Knowledge (RAG):** upload, approval by a second person, split into sections, keyword search plus optional meaning search. Answers use only approved, unexpired documents that the reader's role may see, and name the source. With no good source, the assistant says it does not know and offers a person.
 
@@ -138,12 +138,13 @@ All addresses start with `https://YOUR-REF.supabase.co/functions/v1/api`.
 
 ## 9. Testing
 - 126 safety checks in English, Bangla and Banglish.
-- 55 end-to-end tests against a local Supabase: access per role, false tokens, double booking, prescriptions, emergency handling, prompt injection, request limits, knowledge approval, uploads up to 10 MB, identity codes and the schedule.
+- 60 end-to-end tests against a local Supabase: access per role, false tokens, double booking, prescriptions, emergency handling, prompt injection, request limits, knowledge approval, uploads up to 10 MB, identity codes and the schedule.
 - 32 screens opened in a browser as each kind of user.
 - Compared with version 1: free times are the same in 200 random schedules, the safety rules give the same levels for 20,000 random messages, and each version can read what the other encrypted.
-- Handing notifications to n8n and asking the AI provider, with stand-ins for both.
+- The four n8n workflows in a real n8n (2.50.20) together with the backend: delivery, failures and retries, a repeated call, test mode, a stopped schedule and a backend that does not answer. A test mail server stood in for Gmail.
+- Asking the AI provider, with a stand-in.
 
-**Not tested yet:** a real Supabase cloud project, a real Vercel deployment, a paid AI provider, the n8n workflows with this version, a real SMS gateway, Google sign-in, voice input, and many users at the same time.
+**Not tested yet:** a real Supabase cloud project, a real Vercel deployment, a paid AI provider, sending through a real Gmail account, a real SMS gateway, Google sign-in, voice input, and many users at the same time.
 
 ## 10. Milestones
 
@@ -152,7 +153,7 @@ All addresses start with `https://YOUR-REF.supabase.co/functions/v1/api`.
 | Version 1: everything above, on a server with Docker | Replaced |
 | Version 2: backend on Supabase, website on Vercel | Built and tested on one computer |
 | Go live with test data on your Supabase and Vercel | Needs your accounts |
-| Connect n8n | Waiting for your instructions |
+| Version 3: automatic messages through n8n | Built and tested on one computer. Import the files in `n8n/` |
 | Medical and legal sign-off, staff training | Needs your clinic |
 | Pilot with a small group of patients | After sign-off |
 | Later ideas: WhatsApp, phone calls, reading scanned reports, payments | Not started |
