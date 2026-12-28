@@ -1,0 +1,355 @@
+{
+  "name": "Class 02 - All Practical Reminder Projects",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "34d779a9-97a1-4382-af1d-64c9f6f934cc",
+      "name": "Daily 9 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        220,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "6eba1c22-dde3-446b-8c5c-cfdbedf3a901",
+              "name": "message",
+              "value": "={{ 'Good morning! Daily task reminder.\\n- Check new orders\\n- Update stock\\n- Reply to customer messages\\nDate: ' + $now.setZone('Asia/Dhaka').toFormat('dd LLL yyyy') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e51fb272-bb09-4091-96d3-44bdfa3e3bd3",
+      "name": "Daily 9 AM - Edit Fields",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.message }}",
+        "additionalFields": {}
+      },
+      "id": "7e77a818-1033-41c5-b9a5-c51fe38f1069",
+      "name": "Daily 9 AM - Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        760,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 17,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "c2cb03bb-7dff-42b3-ba68-f6ae08008c5b",
+      "name": "Daily 5 PM Follow-up",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        220,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "4a79737a-a20a-4492-bab4-e2d73cac0a0a",
+              "name": "message",
+              "value": "={{ 'Evening follow-up reminder!\\n- Follow up with customers\\n- Check pending orders\\n- Update today’s work status\\nDate: ' + $now.setZone('Asia/Dhaka').toFormat('dd LLL yyyy') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "076a22e9-9bb2-4e50-bce5-c2cf67ec1a98",
+      "name": "Daily 5 PM Follow-up - Edit Fields",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.message }}",
+        "additionalFields": {}
+      },
+      "id": "4391b3e4-6a5e-4cab-b4d1-ef999cff8554",
+      "name": "Daily 5 PM Follow-up - Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        760,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                4
+              ],
+              "triggerAtHour": 10,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "9d7c3273-5564-4a65-a9ee-062e5768f947",
+      "name": "Thursday Weekly Report",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        220,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "52797335-1405-43f7-8a8f-594a56bf8717",
+              "name": "message",
+              "value": "={{ 'Weekly report reminder!\\n- Review weekly sales\\n- Check completed and pending orders\\n- Review stock\\n- Prepare next week’s plan\\nDate: ' + $now.setZone('Asia/Dhaka').toFormat('dd LLL yyyy') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4d86f0dd-a704-433a-97a0-0bed4dbc89f0",
+      "name": "Thursday Weekly Report - Edit Fields",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.message }}",
+        "additionalFields": {}
+      },
+      "id": "66a61439-53f0-4313-8241-f9532680d590",
+      "name": "Thursday Weekly Report - Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        760,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                1,
+                2,
+                3,
+                4,
+                5
+              ],
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "afc97b60-a57c-4a57-aed8-9f41fba5e42e",
+      "name": "Weekday Reminder 8 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        220,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1945210b-7dea-4ff4-91f6-23ce982b7e9c",
+              "name": "message",
+              "value": "={{ 'Good morning! Workday checklist.\\n- Review today’s priorities\\n- Check messages and orders\\n- Plan your work\\nDate: ' + $now.setZone('Asia/Dhaka').toFormat('dd LLL yyyy') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "11008452-2aa8-4cd1-8431-1a236caa612b",
+      "name": "Weekday Reminder 8 AM - Edit Fields",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.message }}",
+        "additionalFields": {}
+      },
+      "id": "1ab57324-e558-4361-8514-c6709ffcecbd",
+      "name": "Weekday Reminder 8 AM - Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        760,
+        880
+      ]
+    }
+  ],
+  "connections": {
+    "Daily 9 AM": {
+      "main": [
+        [
+          {
+            "node": "Daily 9 AM - Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily 9 AM - Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Daily 9 AM - Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily 5 PM Follow-up": {
+      "main": [
+        [
+          {
+            "node": "Daily 5 PM Follow-up - Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily 5 PM Follow-up - Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Daily 5 PM Follow-up - Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Thursday Weekly Report": {
+      "main": [
+        [
+          {
+            "node": "Thursday Weekly Report - Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Thursday Weekly Report - Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Thursday Weekly Report - Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekday Reminder 8 AM": {
+      "main": [
+        [
+          {
+            "node": "Weekday Reminder 8 AM - Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekday Reminder 8 AM - Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Weekday Reminder 8 AM - Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Dhaka"
+  },
+  "active": false,
+  "pinData": {},
+  "versionId": "00f74601-ca1f-4c1c-87ea-79fbe138c513",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
