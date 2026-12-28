@@ -18,17 +18,24 @@ export function LinkBtn({ kind = "primary", className = "", ...p }: ComponentPro
 const tones = { ok: "bg-okbg text-ok", info: "bg-leaf text-link", warn: "bg-warnbg text-warn", bad: "bg-badbg text-bad" };
 export const Pill = ({ tone = "info", children }: { tone?: keyof typeof tones; children: ReactNode }) => <span className={cx("inline-block whitespace-nowrap rounded-full px-4 py-1.5 text-[11px] font-bold", tones[tone])}>{children}</span>;
 export const Note = ({ tone = "info", children }: { tone?: keyof typeof tones; children: ReactNode }) => <p role={tone === "bad" ? "alert" : "status"} className={cx("rounded-xl px-4 py-3 text-sm", tone === "warn" && "border border-warnline", tones[tone])}>{children}</p>;
-export const Err = ({ text }: { text?: string }) => { const { t } = useApp(); return text ? <Note tone="bad">{t(text === "PROFILE_REQUIRED" ? "Complete your patient profile first." : text)}</Note> : null; };
+export const Err = ({ text }: { text?: string }) => { const { t } = useApp(); if (!text) return null;
+  const [, message, code] = text.match(/^(.*?)(?: \[([^\]]+)\])?$/s)!;
+  return <Note tone="bad">{t(message === "PROFILE_REQUIRED" ? "Complete your patient profile first." : message)}{code && <span className="ml-2 text-xs">({code})</span>}</Note>; };
 export const Empty = ({ children }: { children: ReactNode }) => <p className="py-6 text-sm text-soft">{children}</p>;
 export const Loading = () => { const { t } = useApp(); return <p className="py-6 text-sm text-soft">{t("Loading...")}</p>; };
+
+/** Grey bars in the shape of what is coming, so that nobody reads "00" or "nothing" while data is still loading. */
+export const Skeleton = ({ rows = 3, className = "" }: { rows?: number; className?: string }) => { const { t } = useApp(); return <div role="status" aria-label={t("Loading...")} className={cx("animate-pulse space-y-3 py-3", className)}>{Array.from({ length: rows }, (_, i) => <div key={i} className="h-10 rounded-xl bg-leaf" />)}</div>; };
 
 export const initials = (n: string) => n.replace(/^Dr\.?\s*/i, "").split(/\s+/).map((w) => [...w.replace(/\./g, "")][0] ?? "").join("").slice(0, 2).toUpperCase() || "?";
 export const Avatar = ({ name, className = "size-11 text-xs" }: { name: string; className?: string }) => <span aria-hidden className={cx("grid shrink-0 place-items-center rounded-full bg-leaf font-bold text-ok", className)}>{initials(name)}</span>;
 
 /** One number at the top of a dashboard. "main" is the gradient one. */
-export function Stat({ label, value, hint, icon, main, hot }: { label: string; value: ReactNode; hint?: string; icon: IconName; main?: boolean; hot?: boolean }) {
-  return <div className={cx("min-w-0 rounded-2xl p-4 shadow-card", main ? "grad-text text-white" : "border border-line bg-card")}><div className="flex items-center gap-3.5"><span className={cx("grid size-11 shrink-0 place-items-center rounded-full", main ? "bg-white text-[#0f5f57]" : "bg-leaf text-link")}><Icon name={icon} /></span><span className="text-[15px] font-bold">{label}</span></div>
-    <div className="mt-1.5 flex flex-wrap items-end justify-between gap-2"><span className="text-3xl font-bold">{value}</span>{hint && <span className={cx("text-xs", main ? "text-white" : hot ? "font-bold text-warn" : "text-ok")}>{hint}</span>}</div></div>;
+export function Stat({ label, value, hint, icon, main, hot, href }: { label: string; value: ReactNode; hint?: string; icon: IconName; main?: boolean; hot?: boolean; href?: string }) {
+  const box = cx("block min-w-0 rounded-2xl p-4 shadow-card", main ? "grad-text text-white" : "border border-line bg-card", href && "transition hover:brightness-95");
+  const body = <><div className="flex items-center gap-3.5"><span className={cx("grid size-11 shrink-0 place-items-center rounded-full", main ? "bg-white text-[#0f5f57]" : "bg-leaf text-link")}><Icon name={icon} /></span><span className="text-[15px] font-bold">{label}</span></div>
+    <div className="mt-1.5 flex flex-wrap items-end justify-between gap-2"><span className="text-3xl font-bold">{value}</span>{hint && <span className={cx("text-xs", main ? "text-white" : hot ? "font-bold text-warn" : "text-ok")}>{hint}</span>}</div></>;
+  return href ? <Link href={href} className={box}>{body}</Link> : <div className={box}>{body}</div>;
 }
 /** Numbered circles on a line. The first "done" circles are dark. */
 export function Steps({ items, done, className = "" }: { items: string[]; done: number; className?: string }) {
@@ -86,16 +93,20 @@ export function ZonePill() {
 /** The bell and, in the workspace, the Notifications button. Both open the same list. */
 function Notifications({ wide, children }: { wide?: boolean; children: ReactNode }) {
   const { t, lang } = useApp();
-  const { data } = useLoad<Row[]>("/me/notifications", 60000);
+  const { data, reload } = useLoad<Row[]>("/me/notifications", 60000);
+  const { api } = useApp();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => { const f = (e: Event) => { if (e instanceof KeyboardEvent ? e.key === "Escape" : !box.current?.contains(e.target as Node)) setOpen(false); }; document.addEventListener("mousedown", f); document.addEventListener("keydown", f); return () => { document.removeEventListener("mousedown", f); document.removeEventListener("keydown", f); }; }, []);
-  const count = data?.length ?? 0;
+  const count = data?.filter((n) => !n.read).length ?? 0;
+  // Tells the other bells and lists on the page to load again.
+  useEffect(() => { addEventListener("notes-read", reload); return () => removeEventListener("notes-read", reload); }, [reload]);
+  const mark = (keys: string[]) => { if (keys.length) api("/me/notifications/read", { method: "POST", body: { keys } }).then(() => dispatchEvent(new Event("notes-read")), () => {}); };
   return <div ref={box} className="relative flex flex-wrap items-center gap-2">
     <button type="button" aria-label={count ? `${t("Notifications")}: ${count}` : t("Notifications")} aria-expanded={open} onClick={() => setOpen(!open)} className="relative mr-1 grid size-10 place-items-center rounded-full bg-mint text-link hover:bg-leaf"><Icon name="bell" className="size-6" />{count > 0 && <span aria-hidden className="absolute -right-1.5 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">{count}</span>}</button>
     {children}{wide && <><button type="button" className={cx(pill, "!text-link max-xl:hidden")} aria-expanded={open} onClick={() => setOpen(!open)}>{t("Notifications")}</button><DarkPill /></>}
     {open && <div className="absolute left-0 top-full z-40 mt-2 w-72 max-w-[85vw] rounded-2xl border border-line bg-card p-3 shadow-xl">{!data?.length ? <p className="p-2 text-sm text-soft">{t("Nothing needs your attention.")}</p>
-      : data.map((n, i) => <Link key={i} href={n.href} onClick={() => setOpen(false)} className="flex gap-3 rounded-lg p-2 text-sm hover:bg-mint"><span className={cx("mt-1.5 size-2.5 shrink-0 rounded-full", n.urgent ? "bg-amber-600" : "bg-teal")} />{lang === "bn" ? n.text_bn : n.text}</Link>)}</div>}</div>;
+      : <>{count > 0 && <button type="button" className="mb-1 w-full rounded-lg p-2 text-right text-xs font-bold text-link hover:bg-mint" onClick={() => mark(data.filter((n) => !n.read).map((n) => n.key))}>{t("Mark all as read")}</button>}{data.map((n) => <Link key={n.key} href={n.href} onClick={() => { setOpen(false); if (!n.read) mark([n.key]); }} className={cx("flex gap-3 rounded-lg p-2 text-sm hover:bg-mint", n.read ? "text-soft" : "font-bold")}><span aria-hidden className={cx("mt-1.5 size-2.5 shrink-0 rounded-full", n.read ? "bg-line" : n.urgent ? "bg-amber-600" : "bg-teal")} />{lang === "bn" ? n.text_bn : n.text}</Link>)}</>}</div>}</div>;
 }
 
 /** Opens the search the person already has: patients for staff, doctors for everyone else. */

@@ -1,11 +1,12 @@
 "use client";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useCancel } from "@/components/cancel-dialog";
 import { useApp, useLoad, type Row } from "@/lib/app";
 import { AppHead } from "@/components/pills";
 import { VisitRow } from "@/components/visit-row";
 import { Icon } from "@/components/icons";
-import { Agenda, Avatar, Btn, Card, Empty, Err, H2, LinkBtn, Loading, Pill, Ring, Stat, Status, Steps, two, WeekStrip } from "@/components/ui";
+import { Agenda, Avatar, Btn, Card, Empty, Err, H2, LinkBtn, Loading, Pill, Ring, Skeleton, Stat, Status, Steps, two, WeekStrip } from "@/components/ui";
 
 /** Greeting as the page title, with what the page is for underneath. */
 function Hello({ title, sub }: { title: string; sub: string }) {
@@ -18,23 +19,25 @@ const SIDE = "mt-5 grid gap-5 xl:grid-cols-[minmax(0,1fr)_300px]";
 
 function PatientHome() {
   const { t, lang, me, fmt, api, zone } = useApp(); const [err, setErr] = useState("");
-  const { data: appts, reload } = useLoad<Row[]>("/appointments"); const { data: notes } = useLoad<Row[]>("/me/notifications");
-  const { data: rec } = useLoad(me?.patient_id ? `/patients/${me.patient_id}` : null);
+  const { data: appts, error: ae, reload } = useLoad<Row[]>("/appointments"); const { data: notes, error: ne, reload: rn } = useLoad<Row[]>("/me/notifications");
+  const cancelling = useCancel(reload);
+  useEffect(() => { addEventListener("notes-read", rn); return () => removeEventListener("notes-read", rn); }, [rn]);
+  const { data: rec, error: re } = useLoad(me?.patient_id ? `/patients/${me.patient_id}` : null);
+  const recLoading = !!me?.patient_id && !rec && !re, num = (loading: boolean, n: number) => (loading ? "…" : two(n));
   const up = (appts ?? []).filter((a) => a.status === "confirmed" && Date.parse(a.starts_at) > Date.now()).sort((a, b) => a.starts_at.localeCompare(b.starts_at)); const next = up[0], docs: Row[] = rec?.documents ?? [];
   const urgent = notes?.filter((n) => n.urgent).length ?? 0, unseen = docs.filter((d) => !d.viewed_at), fresh = unseen.length, intakeDue = !!notes?.some((n) => n.href === "/app/intake");
   const field = (a: Row) => (lang === "bn" ? a.specialty_bn : a.specialty), day = (x: string | Date) => new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(new Date(x));
   const agenda = [...up.slice(0, 2).map((a) => ({ when: fmt(a.starts_at, day(a.starts_at) === day(new Date()) ? "time" : "short"), title: a.doctor, sub: field(a), href: "/app/appointments" })),
     ...(intakeDue ? [{ when: t("To do"), title: t("Intake form"), sub: t("Please complete"), href: "/app/intake" }] : []), ...unseen.slice(0, 1).map((d) => ({ when: t("New"), title: t("Report available"), sub: d.title, href: "/app/records" }))];
-  async function cancel(id: string) { if (!confirm(t("Cancel this appointment?"))) return; setErr(""); try { await api(`/appointments/${id}/status`, { method: "POST", body: { status: "cancelled" } }); reload(); } catch (e) { setErr((e as Error).message); } }
-  return <><Hello title="Your care at a glance" sub="Here is your upcoming care and recent activity." /><Err text={err} />
-    <div className="grid gap-4 sm:grid-cols-3"><Stat main icon="calendar" label={t("Upcoming visits")} value={two(up.length)} hint={next && `${t("Next:")} ${fmt(next.starts_at, "short")}`} /><Stat icon="message" label={t("Reminders")} value={two(notes?.length ?? 0)} hint={urgent ? `${urgent} ${t("needs attention")}` : ""} hot /><Stat icon="report" label={t("Reports")} value={two(docs.length)} hint={fresh ? `${fresh} ${t("new files")}` : ""} /></div>
-    <div className={SIDE}><Card><H2>{t("Next appointment")}</H2>{next ? <>
+  return <><Hello title="Your care at a glance" sub="Here is your upcoming care and recent activity." /><Err text={ae || ne || re} />{cancelling.dialog}
+    <div className="grid gap-4 sm:grid-cols-3"><Stat main href="/app/appointments" icon="calendar" label={t("Upcoming visits")} value={num(!appts && !ae, up.length)} hint={next && `${t("Next:")} ${fmt(next.starts_at, "short")}`} /><Stat href="#reminders" icon="message" label={t("Reminders")} value={num(!notes && !ne, notes?.length ?? 0)} hint={urgent ? `${urgent} ${t("needs attention")}` : ""} hot /><Stat href="/app/records" icon="report" label={t("Reports")} value={num(recLoading, docs.length)} hint={fresh ? `${fresh} ${t("new files")}` : ""} /></div>
+    <div className={SIDE}><Card><H2>{t("Next appointment")}</H2>{!appts && !ae ? <Skeleton /> : next ? <>
         <div className="mt-5 flex flex-wrap items-center gap-4"><Avatar name={next.doctor} className="size-14 text-xs" /><div className="min-w-40 flex-1"><p className="font-bold">{next.doctor}</p><p className="mt-1 text-sm text-soft">{field(next)} • {fmt(next.starts_at)}</p><p className="mt-1.5 text-xs font-bold text-ok">{t("Serial number")} #{next.serial_no}</p></div><Pill tone="ok">{t("CONFIRMED")}</Pill></div>
-        <div className="mt-6 flex flex-wrap gap-3 border-b border-line pb-5"><LinkBtn href="/app/appointments" className="px-9">{t("View details")}</LinkBtn><LinkBtn kind="outline" href={`/book?doctor=${next.doctor_id}&move=${next.id}`}>{t("Reschedule")}</LinkBtn><Btn kind="outline" onClick={() => cancel(next.id)}>{t("Cancel")}</Btn></div>
+        <div className="mt-6 flex flex-wrap gap-3 border-b border-line pb-5"><LinkBtn href="/app/appointments" className="px-9">{t("View details")}</LinkBtn><LinkBtn kind="outline" href={`/book?doctor=${next.doctor_id}&move=${next.id}`}>{t("Reschedule")}</LinkBtn><Btn kind="outline" onClick={() => cancelling.ask(next)}>{t("Cancel")}</Btn></div>
         <p className="mt-5 text-sm font-bold">{t("Your care journey")}</p><Steps className="mt-5" done={notes && !intakeDue ? 3 : 2} items={["Booked", "Confirmed", "Intake form", "Visit", "Report"]} /></> : <><Empty>{t("You have no upcoming visits.")}</Empty><LinkBtn href="/book">{t("Book an appointment")}</LinkBtn></>}</Card>
       <Card><H2>{t("Today")}, {fmt(new Date().toISOString(), "date")}</H2><WeekStrip marks={up.map((a) => a.starts_at)} /><Agenda items={agenda} /></Card></div>
-    <div className="mt-5 grid gap-5 lg:grid-cols-3"><Card><H2>{t("Care reminders")}</H2>{notes && !notes.length ? <Empty>{t("Nothing needs your attention.")}</Empty> : <div className="mt-2 flex items-center justify-between gap-4"><ul className="min-w-0">{notes?.map((n, i) => <li key={i}><Link href={n.href} className="flex gap-3 rounded-lg py-2.5 text-sm hover:underline"><span className={`mt-1 size-2.5 shrink-0 rounded-full ${n.urgent ? "bg-amber-600" : i % 2 ? "bg-emerald" : "bg-[#0f766e]"}`} />{lang === "bn" ? n.text_bn : n.text}</Link></li>)}</ul>{!!notes && <div className="shrink-0 text-center"><Ring part={urgent} total={notes.length} label={`${urgent}/${notes.length}`} className="mx-auto size-24" /><p className="mt-1 text-[11px] text-soft">{t("needs attention")}</p></div>}</div>}</Card>
-      <Card className="flex flex-col"><H2>{t("Recent reports")}</H2>{docs.length ? <><ul className="my-4 space-y-2">{docs.slice(0, 3).map((d) => <li key={d.id} className="rounded-xl bg-mint px-4 py-3 text-sm"><b>{d.title}</b><span className="mt-1 block text-xs text-soft">{t("Shared by clinic")}</span></li>)}</ul><LinkBtn className="mt-auto w-full" href="/app/records">{t("VIEW REPORT")}</LinkBtn></> : <Empty>{t("No reports have been shared yet.")}</Empty>}</Card>
+    <div className="mt-5 grid gap-5 lg:grid-cols-3"><div id="reminders" className="min-w-0 scroll-mt-4"><Card className="h-full"><H2>{t("Care reminders")}</H2>{!notes && !ne ? <Skeleton /> : notes && !notes.length ? <Empty>{t("Nothing needs your attention.")}</Empty> : <div className="mt-2 flex items-center justify-between gap-4"><ul className="min-w-0">{notes?.map((n, i) => <li key={i}><Link href={n.href} className="flex gap-3 rounded-lg py-2.5 text-sm hover:underline"><span className={`mt-1 size-2.5 shrink-0 rounded-full ${n.urgent ? "bg-amber-600" : i % 2 ? "bg-emerald" : "bg-[#0f766e]"}`} />{lang === "bn" ? n.text_bn : n.text}</Link></li>)}</ul>{!!notes && <div className="shrink-0 text-center"><Ring part={urgent} total={notes.length} label={`${urgent}/${notes.length}`} className="mx-auto size-24" /><p className="mt-1 text-[11px] text-soft">{t("needs attention")}</p></div>}</div>}</Card></div>
+      <Card className="flex flex-col"><div className="flex items-center justify-between gap-2"><H2>{t("Recent reports")}</H2><Link href="/app/records" className="text-xs font-bold text-link underline">{t("All reports")}</Link></div>{recLoading ? <Skeleton /> : docs.length ? <><ul className="my-4 space-y-2">{docs.slice(0, 3).map((d) => <li key={d.id} className="rounded-xl bg-mint px-4 py-3 text-sm"><b>{d.title}</b><span className="mt-1 block text-xs text-soft">{t("Shared by clinic")}</span></li>)}</ul><LinkBtn className="mt-auto w-full" href="/app/records">{t("VIEW REPORT")}</LinkBtn></> : <Empty>{t("No reports have been shared yet.")}</Empty>}</Card>
       <Card className="flex flex-col"><H2>{t("Your consent")}</H2><ul className="my-4 space-y-4 text-sm">{[["Care records", me?.consents?.privacy], ["AI chat help", me?.consents?.ai_processing], ["Appointment reminders", me?.consents?.messaging]].map(([l, on]) => <li key={l as string} className="flex items-center justify-between gap-3">{t(l as string)}<Pill tone={on ? "ok" : "info"}>{t(on ? "On" : "Off")}</Pill></li>)}</ul><LinkBtn kind="outline" className="mt-auto w-full" href="/app/settings">{t("Settings")}</LinkBtn></Card></div></>;
 }
 

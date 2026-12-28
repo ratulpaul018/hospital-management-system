@@ -117,11 +117,16 @@ const Intake = z.object({
   reason: z.string().min(3).max(2000), duration: z.string().max(200).default(""), conditions: z.string().max(2000).default(""),
   medicines: z.string().max(2000).default(""), allergies: z.string().max(1000).default(""), surgeries: z.string().max(1000).default(""),
   pregnant: z.enum(["yes", "no", "not_applicable", "prefer_not_to_say"]).default("not_applicable"), confirmed: z.literal(true),
+  appointment_id: z.uuid().nullish(),
 });
 endpoint(patients, "POST", "/intake", { access: ["patient"], body: Intake, status: 201 }, async ({ tx, user, body }) => {
-  const patientId = ownPatient(user), { confirmed: _, ...answers } = body;
+  const patientId = ownPatient(user), { confirmed: _, appointment_id, ...answers } = body;
+  // The chosen visit, or else the next one. Only the patient's own upcoming visits can be linked.
+  const visit = await one(tx`select id from appointments where patient_id = ${patientId} and status = 'confirmed' and starts_at > now()
+    ${appointment_id ? tx`and id = ${appointment_id}` : tx``} order by starts_at limit 1`);
+  if (appointment_id && !visit) throw new ApiError(422, "Choose one of your upcoming visits.");
   const v = check(Object.values(answers).join(" . ")), emergency = v.level === "emergency";
-  const f = await one(tx`insert into intake_forms (patient_id, answers_enc, needs_attention) values (${patientId}, ${await encJson(answers)}, ${emergency}) returning id`);
+  const f = await one(tx`insert into intake_forms (patient_id, appointment_id, answers_enc, needs_attention) values (${patientId}, ${visit?.id ?? null}, ${await encJson(answers)}, ${emergency}) returning id`);
   if (emergency) {
     const opened = await one(tx`insert into escalations (patient_id, urgency, detected_by, matched, summary_enc, sla_due_at)
       values (${patientId}, 'emergency', 'rules', ${v.matched}, ${await encJson({ messages: [`From intake form: ${body.reason}`] })}, now() + interval '5 minutes') returning id, ref, sla_due_at`);
@@ -130,6 +135,12 @@ endpoint(patients, "POST", "/intake", { access: ["patient"], body: Intake, statu
   await audit(tx, user, "intake.submitted", "intake_form", f.id);
   return { id: f.id, emergency };
 });
+
+/** The patient's own forms: status and visit only. The answers are not sent back. */
+endpoint(patients, "GET", "/intake/mine", { access: ["patient"] }, async ({ tx, user }) => user.patient_id ? await tx`
+  select f.id, f.status, f.created_at, f.reviewed_at, a.starts_at, d.full_name as doctor
+  from intake_forms f left join appointments a on a.id = f.appointment_id left join doctors d on d.id = a.doctor_id
+  where f.patient_id = ${user.patient_id} order by f.created_at desc limit 10` : []);
 
 endpoint(patients, "GET", "/intake/queue", { access: ["nurse", "doctor"] }, ({ tx, user }) =>
   tx`select f.id, f.patient_id, p.full_name, f.needs_attention, f.created_at from intake_forms f join patients p on p.id = f.patient_id

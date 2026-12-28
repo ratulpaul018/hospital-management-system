@@ -58,7 +58,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     catch { throw new ApiError(0, "Cannot reach the clinic server. Check your internet connection."); }
     if (!r.ok) {
       const d = await r.json().catch(() => null);
-      throw new ApiError(r.status, typeof d?.detail === "string" ? d.detail : "Something went wrong. Please try again.");
+      const detail = typeof d?.detail === "string" ? d.detail : "Something went wrong. Please try again.";
+      // The reference (or the HTTP status, if the server sent no message) lets a report be matched with the logs.
+      const code = d?.ref ?? (typeof d?.detail === "string" ? "" : `HTTP ${r.status}`);
+      throw new ApiError(r.status, code ? `${detail} [${code}]` : detail);
     }
     return opt.blob ? r.blob() : r.json();
   }, []);

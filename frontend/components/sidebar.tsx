@@ -22,7 +22,7 @@ export function Sidebar() {
   const path = usePathname(), router = useRouter(); const [open, setOpen] = useState(false);
   // Inside the workspace the menu waits for the account, so a signed-in person never sees the visitor menu flash by.
   const links = me ? NAV[me.role] : path.startsWith("/app") ? [] : NAV.visitor;
-  const active = (h: string) => h === "/" || h === "/app" ? path === h : path.startsWith(h);
+  const active = (h: string) => h === "/" || h === "/app" ? path === h : path.startsWith(h) || (h === "/app/appointments" && path === "/app/book");
   const signOut = async () => { sessionStorage.removeItem("chat"); await supabase?.auth.signOut(); router.replace("/login"); };
   return <aside className="noprint grad-side flex flex-col text-white lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:shrink-0 lg:overflow-y-auto lg:rounded-r-3xl">
     <div className="flex items-center justify-between gap-3 px-4 py-3 lg:px-6 lg:pb-0 lg:pt-7">

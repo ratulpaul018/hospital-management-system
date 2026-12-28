@@ -5,7 +5,7 @@ import { config } from "../config.ts";
 import { one, type Row, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { endpoint, parse } from "../http.ts";
-import { addDays, book, clinicDay, reschedule, setStatus } from "../scheduling.ts";
+import { addDays, book, clinicDay, reschedule, restore, setStatus } from "../scheduling.ts";
 
 export const appointments = new Hono();
 
@@ -43,12 +43,22 @@ endpoint(appointments, "POST", "/appointments", { access: ["patient", "reception
 endpoint(appointments, "POST", "/appointments/:id/reschedule", { access: "signed-in", body: z.object({ starts_at: Instant }) }, async ({ tx, user, id, body }) =>
   await reschedule(tx, user, await owned(tx, user, id), body.starts_at));
 
-const Status = z.object({ status: z.enum(["checked_in", "in_consultation", "completed", "cancelled", "no_show"]) });
+const Status = z.object({
+  status: z.enum(["checked_in", "in_consultation", "completed", "cancelled", "no_show"]),
+  // A fixed list, because free text could hold health information.
+  reason: z.enum(["schedule", "feeling_better", "other_doctor", "booked_by_mistake", "other"]).optional(),
+});
 endpoint(appointments, "POST", "/appointments/:id/status", { access: "signed-in", body: Status }, async ({ tx, user, id, body }) => {
   await owned(tx, user, id);
   if (user.role === "patient" && body.status !== "cancelled") throw new ApiError(403, "Your role does not allow this action.");
   if (user.role === "receptionist" && ["in_consultation", "completed"].includes(body.status)) throw new ApiError(403, "Only clinical staff can do this.");
   await setStatus(tx, user, id, body.status);
+  if (body.status === "cancelled") await tx`update appointments set cancel_reason = ${body.reason ?? null}, cancelled_at = now(), cancelled_by = ${user.id} where id::text = ${id}`;
+  return { ok: true };
+});
+
+endpoint(appointments, "POST", "/appointments/:id/restore", { access: "signed-in" }, async ({ tx, user, id }) => {
+  await restore(tx, user, await owned(tx, user, id));
   return { ok: true };
 });
 

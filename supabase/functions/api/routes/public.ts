@@ -33,7 +33,8 @@ const nextAvailable = async (tx: Tx, id: string) => (await nextFreeWeek(tx, id))
 
 endpoint(publicInfo, "GET", "/public/doctors", { access: "public" }, async ({ tx }) => {
   const doctors = await directory(tx, null);
-  return await Promise.all(doctors.map(async (d) => ({ ...d, next_available: await nextAvailable(tx, d.id) })));
+  const hours = await tx`select doctor_id, weekday, start_time, end_time from doctor_schedules order by weekday, start_time`;
+  return await Promise.all(doctors.map(async (d) => ({ ...d, next_available: await nextAvailable(tx, d.id), schedule: hours.filter((h) => h.doctor_id === d.id) })));
 });
 
 endpoint(publicInfo, "GET", "/public/doctors/:id", { access: "public" }, async ({ tx, id }) => {

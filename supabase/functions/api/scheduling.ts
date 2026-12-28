@@ -105,3 +105,21 @@ export async function setStatus(tx: Tx, user: User, appointmentId: string, statu
   if (status === "cancelled") await notifyAbout(tx, appointmentId, "appointment_cancelled");
   if (status === "no_show") await notifyAbout(tx, appointmentId, "appointment_missed");
 }
+
+/** Undoes a cancellation: only for the person who cancelled, within 10 minutes, and only while the time is still free. */
+export async function restore(tx: Tx, user: User, appt: Row): Promise<void> {
+  await tx`select pg_advisory_xact_lock(hashtextextended(${`${appt.doctor_id}:${clinicDay(appt.starts_at)}`}, 0))`;
+  const a = await one(tx`select status, cancelled_by, cancelled_at > now() - interval '10 minutes' as recent from appointments where id = ${appt.id} for update`);
+  if (a.status !== "cancelled" || a.cancelled_by !== user.id || !a.recent) throw new ApiError(409, "This cancellation can no longer be undone.");
+  if (!(await slots(tx, appt.doctor_id, clinicDay(appt.starts_at))).some((t) => t.getTime() === appt.starts_at.getTime())) {
+    throw new ApiError(409, "That time is no longer available. Please choose another.");
+  }
+  try {
+    await tx.savepoint((inner) => inner`update appointments set status = 'confirmed', cancel_reason = null, cancelled_at = null, cancelled_by = null, updated_at = now() where id = ${appt.id}`);
+  } catch (ex) {
+    if ((ex as { code?: string }).code === "23P01") throw new ApiError(409, "That time overlaps another appointment. Please choose another.");
+    throw ex;
+  }
+  await audit(tx, user, "appointment.restored", "appointment", appt.id);
+  await notifyAbout(tx, appt.id, "appointment_confirmed", `:restored:${Date.now()}`);
+}
