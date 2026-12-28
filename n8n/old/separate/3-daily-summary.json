@@ -1,0 +1,156 @@
+{
+  "name": "HMS 3 - Daily summary",
+  "nodes": [
+    {
+      "id": "about",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -300,
+        -300
+      ],
+      "parameters": {
+        "content": "## 3. Daily summary\nEvery day at 8:00 AM, Dhaka time. Counts only, no patient data.\n\n**Before you publish:** open **Settings** and fill in `alert_email`.",
+        "width": 420,
+        "height": 200
+      }
+    },
+    {
+      "id": "every-day-at-8-am",
+      "name": "Every day at 8 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -280,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "settings",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -60,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "set-api_url",
+              "name": "api_url",
+              "value": "https://lchzgkcciydvnbkfnhql.supabase.co/functions/v1/api",
+              "type": "string"
+            },
+            {
+              "id": "set-alert_email",
+              "name": "alert_email",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "get-counts",
+      "name": "Get counts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        160,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.api_url }}/automation/n8n/summary",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "email-the-summary",
+      "name": "Email the summary",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        380,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.alert_email }}",
+        "subject": "={{ $json.clinic }}: daily summary",
+        "emailType": "text",
+        "message": "={{ [\n  'Visits today: ' + $json.visits_today,\n  'Visits completed yesterday: ' + $json.completed_yesterday,\n  'Open urgent cases: ' + $json.open_cases,\n  'Open tasks: ' + $json.open_tasks,\n  'Messages not delivered in the last 24 hours: ' + $json.undelivered_today,\n  'Documents that expire within 14 days: ' + $json.documents_expiring,\n].join('\\n') }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "Every day at 8 AM": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Get counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get counts": {
+      "main": [
+        [
+          {
+            "node": "Email the summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Dhaka",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none"
+  },
+  "pinData": {}
+}

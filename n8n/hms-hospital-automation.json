@@ -1,0 +1,1102 @@
+{
+  "name": "HMS - Hospital automation",
+  "nodes": [
+    {
+      "id": "about",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -900,
+        -120
+      ],
+      "parameters": {
+        "content": "## HMS: hospital automation\nOne workflow for everything. The five steps on the left each start their own job.\n\n**Before you publish**\n1. Open **Settings** and fill in `test_email` and `alert_email`. While `test_mode` is true, every patient and staff message goes to `test_email`.\n2. Choose the two credentials: **HMS shared secret** and **Clinic Gmail**.\n\nIf a step breaks, this workflow emails `alert_email` about itself. You do not need to choose an error workflow.",
+        "width": 480,
+        "height": 380
+      }
+    },
+    {
+      "id": "about-messages",
+      "name": "About messages",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        380,
+        -330
+      ],
+      "parameters": {
+        "content": "## 1. Messages\nSends up to 25 ready-written messages in one go and reports each result. Supabase repeats a failed one after 2, 4, 8 and 16 minutes. A message already sent is not sent again.",
+        "width": 460,
+        "height": 150
+      }
+    },
+    {
+      "id": "about-video",
+      "name": "About video",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        380,
+        330
+      ],
+      "parameters": {
+        "content": "## 2. Video link (optional)\nThe three grey steps are switched off. For video appointments, choose a Google Calendar credential in each, then right-click and choose **Activate**.",
+        "width": 460,
+        "height": 150
+      }
+    },
+    {
+      "id": "about-the-check",
+      "name": "About the check",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        380,
+        860
+      ],
+      "parameters": {
+        "content": "## 3. Health check, every hour\nLooks at counts only. Emails when something is wrong, and again every 6 hours.",
+        "width": 460,
+        "height": 110
+      }
+    },
+    {
+      "id": "about-the-summary",
+      "name": "About the summary",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        380,
+        1175
+      ],
+      "parameters": {
+        "content": "## 4. Daily summary, 8:00 AM Dhaka time",
+        "width": 460,
+        "height": 80
+      }
+    },
+    {
+      "id": "about-errors",
+      "name": "About errors",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        380,
+        1475
+      ],
+      "parameters": {
+        "content": "## 5. When this workflow breaks",
+        "width": 460,
+        "height": 80
+      }
+    },
+    {
+      "id": "settings",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -40,
+        760
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "set-api_url",
+              "name": "api_url",
+              "value": "https://lchzgkcciydvnbkfnhql.supabase.co/functions/v1/api",
+              "type": "string"
+            },
+            {
+              "id": "set-test_mode",
+              "name": "test_mode",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "set-test_email",
+              "name": "test_email",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "set-alert_email",
+              "name": "alert_email",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "set-event_title",
+              "name": "event_title",
+              "value": "Video appointment",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "which-job",
+      "name": "Which job?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        180,
+        720
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "job-1",
+                    "leftValue": "={{ $('New messages').isExecuted }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Messages"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "job-2",
+                    "leftValue": "={{ $('Video request').isExecuted }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Video link"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "job-3",
+                    "leftValue": "={{ $('Every hour').isExecuted }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Health check"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "job-4",
+                    "leftValue": "={{ $('Every day at 8 AM').isExecuted }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Daily summary"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "job-5",
+                    "leftValue": "={{ $('A workflow broke').isExecuted }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Broken workflow"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "new-messages",
+      "name": "New messages",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -280,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "hms-notifications",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "hms-notifications"
+    },
+    {
+      "id": "prepare",
+      "name": "Prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Decides what happens to each message: send, already sent, or refuse.\nconst settings = $('Settings').first().json;\nconst events = $('New messages').first().json.body?.events ?? [];\nconst sent = $getWorkflowStaticData('global').sent ?? {};\nconst testing = settings.test_mode !== false;   // anything except a clear \"false\" counts as test mode\n\nreturn events.map((e) => {\n  const item = { id: e.id, to: testing ? settings.test_email : e.recipient,\n    subject: testing ? `[TEST, for ${e.recipient}] ${e.subject}` : e.subject, body: e.body, action: 'send', error: null };\n  if (sent[e.id]) item.action = 'already';\n  else if (e.channel !== 'email') { item.action = 'refuse'; item.error = `${e.channel} is not set up in n8n`; }\n  else if (testing && !settings.test_email) { item.action = 'refuse'; item.error = 'n8n is in test mode, but test_email is empty in Settings'; }\n  return { json: item };\n});"
+      }
+    },
+    {
+      "id": "what-to-do",
+      "name": "What to do?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        640,
+        0
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "is-send",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "send",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Send"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "is-already",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "already",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Already sent"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "is-refuse",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "refuse",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Refuse"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "send-email",
+      "name": "Send email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        880,
+        -140
+      ],
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.body }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "mark-as-sent",
+      "name": "Mark as sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -220
+      ],
+      "parameters": {
+        "jsCode": "// Remembers what was sent for three days, so a repeated call cannot email the patient again.\nconst memory = $getWorkflowStaticData('global');\nconst now = Date.now();\nmemory.sent = Object.fromEntries(Object.entries(memory.sent ?? {}).filter(([, at]) => now - at < 3 * 86400000));\nreturn $input.all().map((_, i) => {\n  const { id } = $('Prepare').itemMatching(i).json;\n  memory.sent[id] = now;\n  return { json: { event_id: id, status: 'delivered' }, pairedItem: i };\n});"
+      }
+    },
+    {
+      "id": "mark-as-failed",
+      "name": "Mark as failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -40
+      ],
+      "parameters": {
+        "jsCode": "const reason = (e) => String(e?.message ?? e?.description ?? e ?? 'The email could not be sent').slice(0, 400);\nreturn $input.all().map((item, i) => ({ json: { event_id: $('Prepare').itemMatching(i).json.id, status: 'failed', error: reason(item.json.error) }, pairedItem: i }));"
+      }
+    },
+    {
+      "id": "mark-the-rest",
+      "name": "Mark the rest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        100
+      ],
+      "parameters": {
+        "jsCode": "return $input.all().map((item, i) => ({ json: item.json.action === 'already'\n  ? { event_id: item.json.id, status: 'delivered' }\n  : { event_id: item.json.id, status: 'failed', error: item.json.error }, pairedItem: i }));"
+      }
+    },
+    {
+      "id": "report-result",
+      "name": "Report result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.api_url }}/automation/n8n/callback",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "video-request",
+      "name": "Video request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -280,
+        560
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "hms-video-link",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "hms-video-link"
+    },
+    {
+      "id": "remove-or-save",
+      "name": "Remove or save?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        420,
+        560
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is-remove",
+              "leftValue": "={{ $('Video request').first().json.body.action }}",
+              "rightValue": "remove",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "remove-event",
+      "name": "Remove event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        420
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "=https://www.googleapis.com/calendar/v3/calendars/primary/events/{{ $('Video request').first().json.body.event_id }}?sendUpdates=none",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueErrorOutput",
+      "disabled": true
+    },
+    {
+      "id": "move-event",
+      "name": "Move event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        640
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://www.googleapis.com/calendar/v3/calendars/primary/events/{{ $('Video request').first().json.body.event_id }}?conferenceDataVersion=1&sendUpdates=none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'confirmed', start: { dateTime: $('Video request').first().json.body.starts_at }, end: { dateTime: $('Video request').first().json.body.ends_at } }) }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueErrorOutput",
+      "disabled": true
+    },
+    {
+      "id": "create-event",
+      "name": "Create event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        720
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: $('Video request').first().json.body.event_id, summary: $('Settings').first().json.event_title, visibility: 'private', start: { dateTime: $('Video request').first().json.body.starts_at }, end: { dateTime: $('Video request').first().json.body.ends_at }, conferenceData: { createRequest: { requestId: $('Video request').first().json.body.event_id, conferenceSolutionKey: { type: 'hangoutsMeet' } } } }) }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueErrorOutput",
+      "disabled": true
+    },
+    {
+      "id": "answer-supabase",
+      "name": "Answer Supabase",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        560
+      ],
+      "parameters": {
+        "jsCode": "// Tells Supabase what happened. An event that is already gone counts as removed.\nconst input = $input.first().json, removing = $('Video request').first().json.body.action === 'remove';\nconst reason = input.error ? String(input.error.message ?? input.error.description ?? input.error).slice(0, 300) : null;\nconst gone = /\\b(404|410)\\b|not be found|has been deleted/i.test(JSON.stringify(input.error ?? ''));\nif (removing) return [{ json: { ok: !reason || gone, error: reason } }];\nreturn [{ json: { ok: !reason && !!input.hangoutLink, link: input.hangoutLink ?? null, error: reason ?? (input.hangoutLink ? null : 'Google has not made the link yet') } }];"
+      }
+    },
+    {
+      "id": "every-hour",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -280,
+        1000
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "minutesPastTheHour": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "get-counts-for-the-check",
+      "name": "Get counts for the check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        420,
+        1000
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.api_url }}/automation/n8n/summary",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "find-problems",
+      "name": "Find problems",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        1000
+      ],
+      "parameters": {
+        "jsCode": "const c = $input.first().json, found = {};\nif (typeof c.scheduler_running !== 'boolean') found.backend = 'The clinic backend did not answer n8n. Check Supabase, and that the secret in n8n is the same as N8N_SHARED_SECRET.';\nelse {\n  if (!c.scheduler_running) found.schedule = 'The every-minute schedule has stopped. Reminders and repeated alerts are not being sent.';\n  if (c.overdue_cases > 0) found.cases = `${c.overdue_cases} urgent case(s) are waiting and nobody has taken them. Open the dashboard now.`;\n  if (c.undelivered_today > 0) found.messages = `${c.undelivered_today} message(s) could not be delivered in the last 24 hours. Open Automation in the admin dashboard to see why and retry.`;\n}\n// Email when a problem is new, when more messages fail, or when six hours have passed.\nconst memory = $getWorkflowStaticData('global'), before = memory.told ?? {}, now = Date.now();\nconst failed = c.undelivered_today ?? memory.failed ?? 0;\nconst due = Object.keys(found).filter((k) => !before[k] || now - before[k] >= 6 * 3600000 - 60000 || (k === 'messages' && failed > (memory.failed ?? 0)));\nmemory.failed = failed;\nmemory.told = Object.fromEntries(Object.keys(found).map((k) => [k, due.length ? now : before[k]]));\nreturn due.length ? [{ json: { clinic: c.clinic ?? 'Clinic', count: Object.keys(found).length, text: Object.values(found).map((t) => '- ' + t).join('\\n\\n') } }] : [];"
+      }
+    },
+    {
+      "id": "email-the-problems",
+      "name": "Email the problems",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        880,
+        1000
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.alert_email }}",
+        "subject": "={{ $json.clinic }}: {{ $json.count }} problem(s) need attention",
+        "emailType": "text",
+        "message": "={{ $json.text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "every-day-at-8-am",
+      "name": "Every day at 8 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -280,
+        1300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "get-counts-for-the-summary",
+      "name": "Get counts for the summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        420,
+        1300
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.api_url }}/automation/n8n/summary",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "email-the-summary",
+      "name": "Email the summary",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        640,
+        1300
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.alert_email }}",
+        "subject": "={{ $json.clinic }}: daily summary",
+        "emailType": "text",
+        "message": "={{ [\n  'Visits today: ' + $json.visits_today,\n  'Visits completed yesterday: ' + $json.completed_yesterday,\n  'Open urgent cases: ' + $json.open_cases,\n  'Open tasks: ' + $json.open_tasks,\n  'Messages not delivered in the last 24 hours: ' + $json.undelivered_today,\n  'Documents that expire within 14 days: ' + $json.documents_expiring,\n].join('\\n') }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "a-workflow-broke",
+      "name": "A workflow broke",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -280,
+        1600
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "email-about-the-error",
+      "name": "Email about the error",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        420,
+        1600
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.alert_email }}",
+        "subject": "=n8n workflow stopped with an error: {{ $('A workflow broke').first().json.workflow.name }}",
+        "emailType": "text",
+        "message": "={{ [\n  'Workflow: ' + $('A workflow broke').first().json.workflow.name,\n  'Step: ' + ($('A workflow broke').first().json.execution?.lastNodeExecuted ?? 'the start'),\n  'Time: ' + $now.setZone('Asia/Dhaka').toFormat('d LLL yyyy, h:mm a'),\n  'Details: ' + ($('A workflow broke').first().json.execution?.url ?? 'open Executions in n8n'),\n].join('\\n') }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "Prepare": {
+      "main": [
+        [
+          {
+            "node": "What to do?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "What to do?": {
+      "main": [
+        [
+          {
+            "node": "Send email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark the rest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark the rest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send email": {
+      "main": [
+        [
+          {
+            "node": "Mark as sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark as failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as sent": {
+      "main": [
+        [
+          {
+            "node": "Report result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as failed": {
+      "main": [
+        [
+          {
+            "node": "Report result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark the rest": {
+      "main": [
+        [
+          {
+            "node": "Report result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove or save?": {
+      "main": [
+        [
+          {
+            "node": "Remove event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Move event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove event": {
+      "main": [
+        [
+          {
+            "node": "Answer Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move event": {
+      "main": [
+        [
+          {
+            "node": "Answer Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create event": {
+      "main": [
+        [
+          {
+            "node": "Answer Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get counts for the check": {
+      "main": [
+        [
+          {
+            "node": "Find problems",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find problems": {
+      "main": [
+        [
+          {
+            "node": "Email the problems",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get counts for the summary": {
+      "main": [
+        [
+          {
+            "node": "Email the summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New messages": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Video request": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every hour": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every day at 8 AM": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A workflow broke": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Which job?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Which job?": {
+      "main": [
+        [
+          {
+            "node": "Prepare",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Remove or save?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get counts for the check",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get counts for the summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email about the error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Dhaka",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none"
+  },
+  "pinData": {}
+}

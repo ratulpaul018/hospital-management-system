@@ -1,3 +1,3 @@
 "use client";
-import { DarkPill, LanguagePill, NotificationsPill, PageHead } from "@/components/ui";
-export const AppHead = ({ title, sub }: { title: string; sub: string }) => <PageHead title={title} sub={sub} pills={<><LanguagePill /><NotificationsPill /><DarkPill /></>} />;
+import { LanguagePill, PageHead } from "@/components/ui";
+export const AppHead = (p: { title: string; sub: string; today?: boolean }) => <PageHead {...p} workspace pills={<LanguagePill />} />;

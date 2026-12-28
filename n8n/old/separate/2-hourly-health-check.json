@@ -1,0 +1,181 @@
+{
+  "name": "HMS 2 - Hourly health check",
+  "nodes": [
+    {
+      "id": "about",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -300,
+        -300
+      ],
+      "parameters": {
+        "content": "## 2. Hourly health check\nLooks at counts only, never at patient data. It emails you when something is wrong, and again every 6 hours until it is fixed.\n\n**Before you publish:** open **Settings** and fill in `alert_email`. For several people, separate the addresses with commas.",
+        "width": 420,
+        "height": 200
+      }
+    },
+    {
+      "id": "every-hour",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -280,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "minutesPastTheHour": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "settings",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -60,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "set-api_url",
+              "name": "api_url",
+              "value": "https://lchzgkcciydvnbkfnhql.supabase.co/functions/v1/api",
+              "type": "string"
+            },
+            {
+              "id": "set-alert_email",
+              "name": "alert_email",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "get-counts",
+      "name": "Get counts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        160,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.api_url }}/automation/n8n/summary",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "find-problems",
+      "name": "Find problems",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const c = $input.first().json, found = {};\nif (typeof c.scheduler_running !== 'boolean') found.backend = 'The clinic backend did not answer n8n. Check Supabase, and that the secret in n8n is the same as N8N_SHARED_SECRET.';\nelse {\n  if (!c.scheduler_running) found.schedule = 'The every-minute schedule has stopped. Reminders and repeated alerts are not being sent.';\n  if (c.overdue_cases > 0) found.cases = `${c.overdue_cases} urgent case(s) are waiting and nobody has taken them. Open the dashboard now.`;\n  if (c.undelivered_today > 0) found.messages = `${c.undelivered_today} message(s) could not be delivered in the last 24 hours. Open Automation in the admin dashboard to see why and retry.`;\n}\n// Email when a problem is new, when more messages fail, or when six hours have passed.\nconst memory = $getWorkflowStaticData('global'), before = memory.told ?? {}, now = Date.now();\nconst failed = c.undelivered_today ?? memory.failed ?? 0;\nconst due = Object.keys(found).filter((k) => !before[k] || now - before[k] >= 6 * 3600000 - 60000 || (k === 'messages' && failed > (memory.failed ?? 0)));\nmemory.failed = failed;\nmemory.told = Object.fromEntries(Object.keys(found).map((k) => [k, due.length ? now : before[k]]));\nreturn due.length ? [{ json: { clinic: c.clinic ?? 'Clinic', count: Object.keys(found).length, text: Object.values(found).map((t) => '- ' + t).join('\\n\\n') } }] : [];"
+      }
+    },
+    {
+      "id": "email-the-alert",
+      "name": "Email the alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        620,
+        0
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Settings').first().json.alert_email }}",
+        "subject": "={{ $json.clinic }}: {{ $json.count }} problem(s) need attention",
+        "emailType": "text",
+        "message": "={{ $json.text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "Every hour": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Get counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get counts": {
+      "main": [
+        [
+          {
+            "node": "Find problems",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find problems": {
+      "main": [
+        [
+          {
+            "node": "Email the alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Dhaka",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none"
+  },
+  "pinData": {}
+}

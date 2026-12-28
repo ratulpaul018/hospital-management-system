@@ -1,8 +1,10 @@
 .env
-.env.local
+.env.*
+!.env.example
 node_modules
 .next
-__pycache__
-*.pyc
-.pytest_cache
+.vercel
+supabase/.deploy
+supabase/.temp
+supabase/.branches
 backups

@@ -1,0 +1,293 @@
+{
+  "name": "HMS 5 - Video call link",
+  "nodes": [
+    {
+      "id": "about",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -300,
+        -360
+      ],
+      "parameters": {
+        "content": "## 5. Video call link\nSupabase calls this when a video appointment is booked, moved or cancelled. It keeps one event with a Google Meet link in the clinic's Google Calendar, and answers with the link.\n\nThe event has no patient name. The patient sees the link only after signing in.\n\n**Settings:** you can change the title of the event.",
+        "width": 460,
+        "height": 240
+      }
+    },
+    {
+      "id": "about-joining",
+      "name": "About joining",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        700,
+        260
+      ],
+      "parameters": {
+        "content": "## Joining a call\nThe doctor opens the link while signed in to the clinic's Google account, and lets the patient in.",
+        "width": 420,
+        "height": 130
+      }
+    },
+    {
+      "id": "request",
+      "name": "Request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -280,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "hms-video-link",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "webhookId": "hms-video-link"
+    },
+    {
+      "id": "settings",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -60,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "set-event_title",
+              "name": "event_title",
+              "value": "Video appointment",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "remove-or-save-",
+      "name": "Remove or save?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is-remove",
+              "leftValue": "={{ $('Request').first().json.body.action }}",
+              "rightValue": "remove",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "remove-event",
+      "name": "Remove event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        400,
+        -140
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "=https://www.googleapis.com/calendar/v3/calendars/primary/events/{{ $('Request').first().json.body.event_id }}?sendUpdates=none",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "move-event",
+      "name": "Move event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        400,
+        80
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://www.googleapis.com/calendar/v3/calendars/primary/events/{{ $('Request').first().json.body.event_id }}?conferenceDataVersion=1&sendUpdates=none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'confirmed', start: { dateTime: $('Request').first().json.body.starts_at }, end: { dateTime: $('Request').first().json.body.ends_at } }) }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "create-event",
+      "name": "Create event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        640,
+        160
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: $('Request').first().json.body.event_id, summary: $('Settings').first().json.event_title, visibility: 'private', start: { dateTime: $('Request').first().json.body.starts_at }, end: { dateTime: $('Request').first().json.body.ends_at }, conferenceData: { createRequest: { requestId: $('Request').first().json.body.event_id, conferenceSolutionKey: { type: 'hangoutsMeet' } } } }) }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "answer",
+      "name": "Answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Tells Supabase what happened. An event that is already gone counts as removed.\nconst input = $input.first().json, removing = $('Request').first().json.body.action === 'remove';\nconst reason = input.error ? String(input.error.message ?? input.error.description ?? input.error).slice(0, 300) : null;\nconst gone = /\\b(404|410)\\b|not be found|has been deleted/i.test(JSON.stringify(input.error ?? ''));\nif (removing) return [{ json: { ok: !reason || gone, error: reason } }];\nreturn [{ json: { ok: !reason && !!input.hangoutLink, link: input.hangoutLink ?? null, error: reason ?? (input.hangoutLink ? null : 'Google has not made the link yet') } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Request": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Remove or save?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove or save?": {
+      "main": [
+        [
+          {
+            "node": "Remove event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Move event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove event": {
+      "main": [
+        [
+          {
+            "node": "Answer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move event": {
+      "main": [
+        [
+          {
+            "node": "Answer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create event": {
+      "main": [
+        [
+          {
+            "node": "Answer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Dhaka",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none"
+  },
+  "pinData": {}
+}

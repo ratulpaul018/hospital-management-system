@@ -6,7 +6,9 @@ import { bn } from "./bn";
 export type Role = "patient" | "doctor" | "receptionist" | "nurse" | "admin" | "auditor";
 export type Me = { id: string; email: string; full_name: string; role: Role; patient_id: string | null; doctor_id: string | null; identity_verified: boolean;
   profile: null | Record<string, string | null>; consents: null | Record<string, boolean> };
-export type Config = { supabase_url: string; supabase_key: string; timezone: string; clinic: { name: string; phone: string; address: string; emergency_number: string }; ai_enabled: boolean; ai_provider: string; demo: boolean };
+export type Config = { timezone: string; clinic: { name: string; phone: string; address: string; emergency_number: string }; ai_enabled: boolean; ai_provider: string; demo: boolean; video_enabled?: boolean };
+// Both are public by design. Supabase's secret key must never be in the website.
+export const SUPABASE_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").replace(/\/+$/, ""), SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
 // The API returns plain JSON rows; pages read the fields they show.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Row = any;
@@ -52,11 +54,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (token) headers.Authorization = `Bearer ${token}`;
     if (opt.body !== undefined) headers["Content-Type"] = "application/json";
     let r: Response;
-    try { r = await fetch(`/api${path}`, { method: opt.method ?? "GET", headers, body: opt.form ?? (opt.body !== undefined ? JSON.stringify(opt.body) : undefined) }); }
+    try { r = await fetch(`${SUPABASE_URL}/functions/v1/api${path}`, { method: opt.method ?? "GET", headers, body: opt.form ?? (opt.body !== undefined ? JSON.stringify(opt.body) : undefined) }); }
     catch { throw new ApiError(0, "Cannot reach the clinic server. Check your internet connection."); }
     if (!r.ok) {
       const d = await r.json().catch(() => null);
-      throw new ApiError(r.status, typeof d?.detail === "string" ? d.detail : d?.detail?.[0] ? `${d.detail[0].loc?.at(-1)}: ${d.detail[0].msg}` : "Something went wrong. Please try again.");
+      throw new ApiError(r.status, typeof d?.detail === "string" ? d.detail : "Something went wrong. Please try again.");
     }
     return opt.blob ? r.blob() : r.json();
   }, []);
@@ -83,7 +85,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       try {
         const cfg: Config = await call(null, "/public/config");
         setConfig(cfg); setZone(cfg.timezone);
-        const client = createClient(cfg.supabase_url, cfg.supabase_key);
+        const client = createClient(SUPABASE_URL, SUPABASE_KEY);
         setSupabase(client);
         await loadMe(client);
         const sub = client.auth.onAuthStateChange((event) => {
@@ -112,6 +114,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [config, supabase, me, ready, mfaNeeded, loadError, lang, dark, country, zone, api, loadMe]);
   return <C.Provider value={value}>{children}</C.Provider>;
 }
+
+/** "20:00" -> "8:00 PM", the clinic's own clock. */
+export const clock = (time: string, lang: "en" | "bn") => new Intl.DateTimeFormat(lang === "bn" ? "bn-BD" : "en-GB", { timeZone: "UTC", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(`1970-01-01T${time.slice(0, 5)}:00Z`));
 
 /** Loads data and reloads on demand. */
 export function useLoad<T = Row>(path: string | null, every = 0) {
