@@ -5,7 +5,7 @@ import { config } from "../config.ts";
 import { one, type Row, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { endpoint, parse } from "../http.ts";
-import { addDays, book, clinicDay, reschedule, setStatus } from "../scheduling.ts";
+import { addDays, book, clinicDay, reschedule, setStatus, undoStatus } from "../scheduling.ts";
 
 export const appointments = new Hono();
 
@@ -49,6 +49,12 @@ endpoint(appointments, "POST", "/appointments/:id/status", { access: "signed-in"
   if (user.role === "patient" && body.status !== "cancelled") throw new ApiError(403, "Your role does not allow this action.");
   if (user.role === "receptionist" && ["in_consultation", "completed"].includes(body.status)) throw new ApiError(403, "Only clinical staff can do this.");
   await setStatus(tx, user, id, body.status);
+  return { ok: true };
+});
+
+endpoint(appointments, "POST", "/appointments/:id/undo", { access: ["doctor", "receptionist", "nurse", "admin"], body: z.object({ from: z.enum(["checked_in", "no_show"]) }) }, async ({ tx, user, id, body }) => {
+  await owned(tx, user, id);
+  await undoStatus(tx, user, id, body.from);
   return { ok: true };
 });
 

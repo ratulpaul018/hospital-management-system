@@ -1,13 +1,16 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SUPABASE_KEY, SUPABASE_URL, useApp } from "@/lib/app";
 import { Btn, CountryPill, Err, Input, Label, LanguagePill, Note, PageHead, Wrap } from "@/components/ui";
 
+/** Which account roles each sign-in button accepts. */
+const PORTALS: Record<string, string[]> = { Patient: ["patient"], Doctor: ["doctor"], Staff: ["receptionist", "nurse", "auditor"], Admin: ["admin", "auditor"] };
 const safeNext = () => { const n = new URLSearchParams(location.search).get("next") ?? ""; return /^\/[a-z]/i.test(n) ? n : "/app"; };
 
 export default function Login() {
-  const { t, supabase, me, mfaNeeded, loadError } = useApp();
+  const { t, supabase, api, me, mfaNeeded, loadError } = useApp();
+  const checking = useRef(false); // holds the redirect back while the chosen role is compared with the account
   const router = useRouter();
   const [role, setRole] = useState("Patient");
   const [mode, setMode] = useState<"in" | "up" | "forgot">("in");
@@ -15,7 +18,12 @@ export default function Login() {
   const [error, setError] = useState(""); const [info, setInfo] = useState(""); const [busy, setBusy] = useState(false);
   const [google, setGoogle] = useState(false);
 
-  useEffect(() => { if (me || mfaNeeded) router.replace(safeNext()); }, [me, mfaNeeded, router]);
+  useEffect(() => {
+    if (!supabase || checking.current || !(me || mfaNeeded)) return;
+    supabase.auth.getSession().then(({ data }) => { if (data.session && !checking.current) router.replace(safeNext()); });
+  }, [me, mfaNeeded, router, supabase]);
+  useEffect(() => { try { const r = localStorage.getItem("role"); if (r && PORTALS[r]) setRole(r); } catch { /* private mode */ } }, []);
+  const pickRole = (r: string) => { setRole(r); setError(""); try { localStorage.setItem("role", r); } catch { /* private mode */ } };
   useEffect(() => { // the button works only when Google is really enabled in Supabase
     fetch(`${SUPABASE_URL}/auth/v1/settings`, { headers: { apikey: SUPABASE_KEY } }).then((r) => r.json()).then((s) => setGoogle(!!s.external?.google)).catch(() => {});
   }, []);
@@ -23,14 +31,24 @@ export default function Login() {
   async function submit(e: React.FormEvent) {
     e.preventDefault(); if (!supabase) return; setError(""); setInfo(""); setBusy(true);
     try {
-      if (mode === "in") { const { error } = await supabase.auth.signInWithPassword({ email: f.email, password: f.password }); if (error) throw error; }
+      if (mode === "in") {
+        checking.current = true;
+        const { error } = await supabase.auth.signInWithPassword({ email: f.email, password: f.password }); if (error) throw error;
+        // Only reached with a correct password, so this says nothing about which emails are registered.
+        const account = await api<{ role: string }>("/me").catch(() => null); // two-step sign-in and other errors are handled after the redirect
+        if (account && !PORTALS[role].includes(account.role)) {
+          await supabase.auth.signOut({ scope: "local" });
+          throw new Error("This account cannot sign in here. Choose the role the clinic gave you and try again.");
+        }
+        checking.current = false; router.replace(safeNext());
+      }
       if (mode === "up") {
         const { data, error } = await supabase.auth.signUp({ email: f.email, password: f.password, options: { data: { full_name: f.name }, emailRedirectTo: `${location.origin}/login?next=/app/settings` } });
         if (error) throw error; if (!data.session) setInfo("Check your email and open the link to finish creating your account.");
       }
       if (mode === "forgot") { const { error } = await supabase.auth.resetPasswordForEmail(f.email, { redirectTo: `${location.origin}/reset-password` }); if (error) throw error; setInfo("If this email has an account, a reset link is on its way."); }
     } catch (x) { setError((x as Error).message); }
-    setBusy(false);
+    checking.current = false; setBusy(false);
   }
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
   const change = (m: typeof mode) => { setMode(m); setError(""); setInfo(""); };
@@ -43,7 +61,7 @@ export default function Login() {
         <span className="mt-6 w-fit rounded-full bg-[#ecfdf5] px-7 py-1.5 text-[11px] font-bold text-[#065f46]">{t("PRIVACY BY DESIGN")}</span></div>
       <form onSubmit={submit} className="flex flex-col justify-center gap-4 px-2 py-4 sm:px-6">
         <div><h2 className="text-2xl font-bold">{t(mode === "up" ? "Create your account" : mode === "forgot" ? "Forgot password?" : "Sign in to your account")}</h2>{mode === "in" && <p className="mt-2 text-sm text-soft">{t("Choose your role to continue securely.")}</p>}</div>
-        {mode === "in" && <div role="group" aria-label="Role" className="grid grid-cols-2 gap-3 sm:grid-cols-4">{["Patient", "Doctor", "Staff", "Admin"].map((r) => <button type="button" key={r} aria-pressed={role === r} onClick={() => setRole(r)} className={`min-h-10 rounded-xl text-xs font-bold ${role === r ? "grad text-white" : "border-[1.5px] border-brand bg-card text-link"}`}>{t(r)}</button>)}</div>}
+        {mode === "in" && <div role="group" aria-label="Role" className="grid grid-cols-2 gap-3 sm:grid-cols-4">{["Patient", "Doctor", "Staff", "Admin"].map((r) => <button type="button" key={r} aria-pressed={role === r} onClick={() => pickRole(r)} className={`min-h-10 rounded-xl text-xs font-bold ${role === r ? "grad text-white" : "border-[1.5px] border-brand bg-card text-link"}`}>{t(r)}</button>)}</div>}
         {mode === "up" && <Label label={t("Full name")}><Input required minLength={2} autoComplete="name" value={f.name} onChange={set("name")} /></Label>}
         <Label label={t("Email address")}><Input required type="email" autoComplete="email" placeholder="name@example.com" value={f.email} onChange={set("email")} /></Label>
         {mode !== "forgot" && <Label label={t("Password")}><Input required type="password" minLength={mode === "up" ? 10 : 1} autoComplete={mode === "up" ? "new-password" : "current-password"} placeholder={mode === "up" ? t("At least 10 characters") : "••••••••••••"} value={f.password} onChange={set("password")} /></Label>}

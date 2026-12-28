@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { usePathname } from "next/navigation";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { MODES } from "@/components/visit-row";
 import { ApiError, useApp, useLoad, type Row } from "@/lib/app";
 import { Avatar, Btn, Card, Err, H2, LanguagePill, LinkBtn, Loading, Note, PageHead, Pill, PublicNav, Wrap, ZonePill } from "@/components/ui";
@@ -9,6 +10,7 @@ const iso = (y: number, m: number, d: number) => `${y}-${String(m + 1).padStart(
 const HOW = { phone: "The doctor calls the phone number in your profile.", video: "Join from the Appointments page. The link opens 15 minutes before." };
 export default function Book() {
   const { t, lang, fmt, me, api, ready, config, zone } = useApp();
+  const inside = usePathname().startsWith("/app"); // the workspace layout already draws the menu
   const { data: doctors, error } = useLoad<Row[]>("/public/doctors");
   const [id, setId] = useState(""); const [move, setMove] = useState(""); const [step, setStep] = useState(0);
   const [day, setDay] = useState(""); const [slot, setSlot] = useState(""); const [kind, setKind] = useState("Consultation"); const [mode, setMode] = useState<keyof typeof MODES>("clinic");
@@ -38,7 +40,8 @@ export default function Book() {
   }
   const modes = (["clinic", "phone", "video"] as const).filter((k) => k !== "video" || config?.video_enabled);
   const steps = ["Doctor", "Date & time", "Confirm"];
-  return <Wrap><PageHead title="Book an appointment" sub="A simple three-step flow: select a doctor, choose a date and confirm" pills={<><LanguagePill /><ZonePill /></>} /><PublicNav />
+  const Frame = inside ? Fragment : Wrap;
+  return <Frame><PageHead workspace={inside} title="Book an appointment" sub="A simple three-step flow: select a doctor, choose a date and confirm" pills={<><LanguagePill /><ZonePill /></>} />{!inside && <PublicNav />}
     <ol className="mb-5 flex items-center justify-between sm:px-10">{steps.map((s, i) => <li key={s} className={`flex items-center ${i ? "flex-1" : ""}`}>{i > 0 && <span aria-hidden className="h-[3px] flex-1 bg-teal" />}<button type="button" disabled={(i > 0 && !id) || (i > 1 && !slot) || !!done} onClick={() => setStep(i)} aria-current={step === i ? "step" : undefined} className={`min-h-10 rounded-xl px-3 text-xs font-bold disabled:opacity-100 sm:min-w-44 ${step === i ? "grad text-white" : "border-[1.5px] border-brand bg-card text-link"}`}>{i + 1}&nbsp; {t(s)}</button></li>)}</ol>
     <div className="mb-4 space-y-3"><Err text={error || err} />{err === "PROFILE_REQUIRED" && <LinkBtn href="/app/settings">{t("Settings")}</LinkBtn>}</div>
     {done ? <Card className="mx-auto max-w-lg text-center"><h2 className="text-xl font-bold">{t("Your appointment is confirmed")}</h2><p className="mt-3">{doc?.full_name}<br /><b>{fmt(done.starts_at)}</b></p><p className="mt-2 text-sm text-soft">{t("Serial number")}: {done.serial_no}</p><div className="mt-6 flex flex-wrap justify-center gap-3"><LinkBtn href="/app/appointments">{t(me?.role === "patient" ? "See my appointments" : "Appointments")}</LinkBtn>{me?.role === "patient" && <LinkBtn kind="outline" href="/app/intake">{t("Intake form")}</LinkBtn>}</div></Card>
@@ -53,5 +56,5 @@ export default function Book() {
         {ready && !me && <div className="mt-5 max-w-md"><Note>{t("Please sign in to finish booking. Your choice will be kept.")}</Note></div>}
         {me && me.role !== "patient" && !patient && !move && <div className="mt-5 max-w-md"><Note tone="warn">Open the patient first and choose Book from their page. <Link className="font-bold underline" href="/app/patients">Patients</Link></Note></div>}
         <div className="mt-6 flex flex-wrap gap-3">{ready && !me ? <LinkBtn href={`/login?next=${encodeURIComponent(back)}`}>{t("Sign in")}</LinkBtn> : <Btn disabled={busy || !me || (me.role !== "patient" && !patient && !move)} onClick={confirm}>{t(move ? "Confirm new time" : "Confirm appointment")}</Btn>}<Btn kind="outline" onClick={() => setStep(1)}>{t("Back")}</Btn></div></Card>}
-    </div>}</Wrap>;
+    </div>}</Frame>;
 }

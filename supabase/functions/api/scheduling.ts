@@ -105,3 +105,19 @@ export async function setStatus(tx: Tx, user: User, appointmentId: string, statu
   if (status === "cancelled") await notifyAbout(tx, appointmentId, "appointment_cancelled");
   if (status === "no_show") await notifyAbout(tx, appointmentId, "appointment_missed");
 }
+
+/** Puts an accidental check-in or no-show back to confirmed, within ten minutes. */
+export async function undoStatus(tx: Tx, user: User, appointmentId: string, from: "checked_in" | "no_show"): Promise<void> {
+  const appt = await one(tx`select status, updated_at > now() - interval '10 minutes' as recent from appointments where id::text = ${appointmentId} for update`);
+  if (!appt || appt.status !== from) throw new ApiError(409, "This appointment has changed since. Refresh and check it.");
+  if (!appt.recent) throw new ApiError(409, "It is too late to undo this.");
+  try {
+    await tx.savepoint((inner) => inner`update appointments set status = 'confirmed', updated_at = now() where id::text = ${appointmentId}`);
+  } catch (ex) {
+    if ((ex as { code?: string }).code === "23P01") throw new ApiError(409, "That time has been booked again, so this cannot be undone.");
+    throw ex;
+  }
+  // A "you missed your appointment" message that has not left yet is withdrawn.
+  if (from === "no_show") await tx`delete from outbox_events where dedupe_key like ${`appointment_missed:${appointmentId}%`} and status = 'pending'`;
+  await audit(tx, user, `appointment.undo_${from}`, "appointment", appointmentId);
+}

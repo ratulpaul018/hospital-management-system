@@ -34,7 +34,7 @@ async function thread(tx: Tx, user: User, patientId: string, choice: unknown): P
 const inThread = (tx: Tx, patientId: string, s: Side) => tx`m.patient_id::text = ${patientId} and m.side = ${s.side} and m.doctor_id is not distinct from ${s.doctor_id}::uuid`;
 
 endpoint(comms, "GET", "/messages", { access: ["doctor", "nurse", "receptionist", "admin"] }, ({ tx, user }) =>
-  tx`select p.id as patient_id, p.full_name, max(m.created_at) as last_at, count(*) filter (where m.from_patient and m.read_at is null) as unread,
+  tx`select p.id as patient_id, p.full_name, p.phone, max(m.created_at) as last_at, count(*) filter (where m.from_patient and m.read_at is null) as unread,
       count(*) filter (where m.from_patient and m.answered_at is null) as waiting
     from messages m join patients p on p.id = m.patient_id
     where ${user.role === "doctor" ? tx`m.side = 'doctor' and m.doctor_id = ${user.doctor_id}` : tx`m.side = ${user.role === "admin" ? "admin" : "staff"}`}
@@ -155,21 +155,23 @@ const CHAT_STAFF = ["receptionist" as const, "nurse" as const, "doctor" as const
 
 /** Reception sees only chats handed to it; clinicians also see chats with a case. */
 async function staffChat(tx: Tx, user: User, id: string): Promise<Row> {
-  const c = await one(tx`select id, handled_by, exists (select 1 from escalations e where e.conversation_id = conversations.id) as has_case from conversations where id::text = ${id}`);
+  const c = await one(tx`select c.id, c.handled_by, c.language, c.patient_id, p.full_name, p.phone,
+    exists (select 1 from escalations e where e.conversation_id = c.id) as has_case
+    from conversations c left join patients p on p.id = c.patient_id where c.id::text = ${id}`);
   if (!c) throw new ApiError(404, "Conversation not found");
   if (c.handled_by !== "human" && (user.role === "receptionist" || !c.has_case)) throw new ApiError(403, "You do not have access to this conversation.");
   return c;
 }
 
 endpoint(comms, "GET", "/conversations", { access: CHAT_STAFF }, ({ tx }) =>
-  tx`select c.id, c.updated_at, c.language, p.full_name from conversations c left join patients p on p.id = c.patient_id
+  tx`select c.id, c.updated_at, c.language, c.patient_id, p.full_name, p.phone from conversations c left join patients p on p.id = c.patient_id
     where c.handled_by = 'human' and c.updated_at > now() - interval '7 days' order by c.updated_at desc limit 50`);
 
 endpoint(comms, "GET", "/conversations/:id", { access: CHAT_STAFF }, async ({ tx, user, id }) => {
   const c = await staffChat(tx, user, id);
   await audit(tx, user, "conversation.viewed", "conversation", c.id);
   const list = await tx`select id, role, agent, body_enc, created_at from conversation_messages where conversation_id = ${c.id} order by id`;
-  return { handled_by: c.handled_by, messages: await Promise.all(list.map(async ({ body_enc, ...m }) => ({ ...m, text: await dec(body_enc) }))) };
+  return { handled_by: c.handled_by, patient_id: c.patient_id, full_name: c.full_name, phone: c.phone, messages: await Promise.all(list.map(async ({ body_enc, ...m }) => ({ ...m, text: await dec(body_enc) }))) };
 });
 
 endpoint(comms, "POST", "/conversations/:id/reply", { access: CHAT_STAFF, body: Text }, async ({ tx, user, id, body }) => {
@@ -177,6 +179,17 @@ endpoint(comms, "POST", "/conversations/:id/reply", { access: CHAT_STAFF, body: 
   await tx`update conversations set handled_by = 'human', updated_at = now() where id = ${c.id}`;
   await audit(tx, user, "conversation.replied", "conversation", c.id);
   return await save(tx, c.id, "staff", body.text, user.role);
+});
+
+/** Ends the hand-over: the chat leaves the live list and the assistant answers again. The transcript is kept. */
+endpoint(comms, "POST", "/conversations/:id/close", { access: CHAT_STAFF }, async ({ tx, user, id }) => {
+  const c = await staffChat(tx, user, id);
+  if (c.handled_by !== "human") throw new ApiError(409, "This chat is already closed.");
+  await save(tx, c.id, "staff", c.language === "bn" ? "ক্লিনিক এই চ্যাট বন্ধ করেছে। দরকার হলে আবার কারও সাথে কথা বলতে চাইতে পারেন।" : "The clinic has closed this chat. You can ask for a person again if you need to.", user.role);
+  await tx`update conversations set handled_by = 'ai', updated_at = now() where id = ${c.id}`;
+  await tx`update tasks set status = 'done', done_by = ${user.id} where conversation_id = ${c.id} and kind = 'handoff' and status = 'open'`;
+  await audit(tx, user, "conversation.closed", "conversation", c.id);
+  return { ok: true };
 });
 
 // ---------- escalations and tasks ----------
