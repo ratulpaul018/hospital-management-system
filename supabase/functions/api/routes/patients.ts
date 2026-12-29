@@ -25,16 +25,19 @@ export const twins = (tx: Tx, p: { id?: string | null; full_name: string; date_o
       or (lower(btrim(full_name)) = lower(btrim(${p.full_name})) and date_of_birth = ${p.date_of_birth}::date))
     order by created_at limit 5`;
 
-endpoint(patients, "GET", "/patients", { access: ["doctor", "nurse", "receptionist", "admin"] }, ({ tx, user, c }) => {
+endpoint(patients, "GET", "/patients", { access: ["doctor", "nurse", "receptionist", "admin"] }, async ({ tx, user, c }) => {
   const like = `%${(c.req.query("q") ?? "").trim()}%`;
-  return tx`select p.id, p.full_name, p.date_of_birth, p.sex, p.phone, p.identity_verified_at, p.possible_duplicate_of,
+  const list = await tx`select p.id, p.full_name, p.date_of_birth, extract(year from age(p.date_of_birth))::int as age, p.sex, p.phone, p.identity_verified_at, p.possible_duplicate_of,
       exists (select 1 from patients o where o.id <> p.id and (
         (coalesce(p.phone, '') <> '' and right(regexp_replace(coalesce(o.phone, ''), '[^0-9]', '', 'g'), 10) = right(regexp_replace(p.phone, '[^0-9]', '', 'g'), 10))
         or (lower(btrim(o.full_name)) = lower(btrim(p.full_name)) and o.date_of_birth = p.date_of_birth))) as duplicate,
-      (select max(starts_at) from appointments a where a.patient_id = p.id and a.status = 'completed') as last_visit
+      (select max(starts_at) from appointments a where a.patient_id = p.id and a.status = 'completed') as last_visit,
+      (select min(starts_at) from appointments a where a.patient_id = p.id and a.status = 'confirmed' and a.starts_at > now() ${user.role === "doctor" ? tx`and a.doctor_id = ${user.doctor_id}` : tx``}) as next_visit
     from patients p where (p.full_name ilike ${like} or p.phone like ${like})
       ${user.role === "doctor" ? tx`and exists (select 1 from appointments a where a.patient_id = p.id and a.doctor_id = ${user.doctor_id})` : tx``}
     order by p.full_name limit 100`;
+  // Administrators run the clinic, not the care: the list shows them enough to tell two people apart. The record itself has the full contact details.
+  return user.role === "admin" ? list.map((p) => ({ ...p, date_of_birth: null, phone: p.phone && `••• ${p.phone.slice(-4)}` })) : list;
 });
 
 const NewPatient = z.object({
@@ -67,7 +70,7 @@ endpoint(patients, "GET", "/patients/:id", { access: "signed-in" }, async ({ tx,
   const basic = {
     patient, clinical_access: mayReadClinical,
     duplicate_id: user.role === "patient" ? null : (await twins(tx, patient))[0]?.id ?? patient.possible_duplicate_of,
-    appointments: await tx`select a.id, a.starts_at, a.status, a.visit_type, a.mode, d.full_name as doctor
+    appointments: await tx`select a.id, a.starts_at, a.status, a.visit_type, a.mode, a.serial_no, d.full_name as doctor
       from appointments a join doctors d on d.id = a.doctor_id where a.patient_id = ${patient.id} order by a.starts_at desc limit 50`,
   };
   if (!mayReadClinical) return basic;
@@ -135,11 +138,16 @@ const Intake = z.object({
   reason: z.string().min(3).max(2000), duration: z.string().max(200).default(""), conditions: z.string().max(2000).default(""),
   medicines: z.string().max(2000).default(""), allergies: z.string().max(1000).default(""), surgeries: z.string().max(1000).default(""),
   pregnant: z.enum(["yes", "no", "not_applicable", "prefer_not_to_say"]).default("not_applicable"), confirmed: z.literal(true),
+  appointment_id: z.uuid().nullish(),
 });
 endpoint(patients, "POST", "/intake", { access: ["patient"], body: Intake, status: 201 }, async ({ tx, user, body }) => {
-  const patientId = ownPatient(user), { confirmed: _, ...answers } = body;
+  const patientId = ownPatient(user), { confirmed: _, appointment_id, ...answers } = body;
+  // The chosen visit, or else the next one. Only the patient's own upcoming visits can be linked.
+  const visit = await one(tx`select id from appointments where patient_id = ${patientId} and status = 'confirmed' and starts_at > now()
+    ${appointment_id ? tx`and id = ${appointment_id}` : tx``} order by starts_at limit 1`);
+  if (appointment_id && !visit) throw new ApiError(422, "Choose one of your upcoming visits.");
   const v = check(Object.values(answers).join(" . ")), emergency = v.level === "emergency";
-  const f = await one(tx`insert into intake_forms (patient_id, answers_enc, needs_attention) values (${patientId}, ${await encJson(answers)}, ${emergency}) returning id`);
+  const f = await one(tx`insert into intake_forms (patient_id, appointment_id, answers_enc, needs_attention) values (${patientId}, ${visit?.id ?? null}, ${await encJson(answers)}, ${emergency}) returning id`);
   if (emergency) {
     const opened = await one(tx`insert into escalations (patient_id, urgency, detected_by, matched, summary_enc, sla_due_at)
       values (${patientId}, 'emergency', 'rules', ${v.matched}, ${await encJson({ messages: [`From intake form: ${body.reason}`] })}, now() + interval '5 minutes') returning id, ref, sla_due_at`);
@@ -148,6 +156,12 @@ endpoint(patients, "POST", "/intake", { access: ["patient"], body: Intake, statu
   await audit(tx, user, "intake.submitted", "intake_form", f.id);
   return { id: f.id, emergency };
 });
+
+/** The patient's own forms: status and visit only. The answers are not sent back. */
+endpoint(patients, "GET", "/intake/mine", { access: ["patient"] }, async ({ tx, user }) => user.patient_id ? await tx`
+  select f.id, f.status, f.created_at, f.reviewed_at, a.starts_at, d.full_name as doctor
+  from intake_forms f left join appointments a on a.id = f.appointment_id left join doctors d on d.id = a.doctor_id
+  where f.patient_id = ${user.patient_id} order by f.created_at desc limit 10` : []);
 
 endpoint(patients, "GET", "/intake/queue", { access: ["nurse", "doctor"] }, ({ tx, user }) =>
   tx`select f.id, f.patient_id, p.full_name, f.needs_attention, f.created_at from intake_forms f join patients p on p.id = f.patient_id

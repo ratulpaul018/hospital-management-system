@@ -6,7 +6,7 @@ import { bn } from "./bn";
 export type Role = "patient" | "doctor" | "receptionist" | "nurse" | "admin" | "auditor";
 export type Me = { id: string; email: string; full_name: string; role: Role; patient_id: string | null; doctor_id: string | null; identity_verified: boolean;
   profile: null | Record<string, string | null>; consents: null | Record<string, boolean> };
-export type Config = { timezone: string; clinic: { name: string; phone: string; address: string; emergency_number: string }; ai_enabled: boolean; ai_provider: string; demo: boolean; video_enabled?: boolean };
+export type Config = { timezone: string; clinic: { name: string; phone: string; address: string; emergency_number: string }; hours?: { closed_days: number[]; open: string; close: string }; ai_enabled: boolean; ai_provider: string; demo: boolean; video_enabled?: boolean };
 // Both are public by design. Supabase's secret key must never be in the website.
 export const SUPABASE_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").replace(/\/+$/, ""), SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
 // The API returns plain JSON rows; pages read the fields they show.
@@ -24,13 +24,16 @@ type Ctx = {
   config: Config | null; supabase: SupabaseClient | null; me: Me | null; ready: boolean; mfaNeeded: boolean; loadError: string;
   lang: "en" | "bn"; setLang: (l: "en" | "bn") => void; dark: boolean; setDark: (d: boolean) => void; country: string; setCountry: (c: string) => void; zone: string; setZone: (z: string) => void;
   t: (s: string) => string; api: <T = Row>(path: string, opt?: { method?: string; body?: unknown; form?: FormData; headers?: Record<string, string>; blob?: boolean }) => Promise<T>;
-  refresh: () => Promise<void>; emergency: string; fmt: (iso: string, style?: "full" | "date" | "time" | "short") => string;
+  refresh: () => Promise<void>; refreshConfig: () => Promise<void>; emergency: string; fmt: (iso: string, style?: "full" | "date" | "time" | "short") => string;
 };
 const C = createContext<Ctx>(null as unknown as Ctx);
 export const useApp = () => useContext(C);
 
 function stored(key: string, fallback: string) { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } }
 function store(key: string, v: string) { try { localStorage.setItem(key, v); } catch { /* private mode */ } }
+
+/** The id of this sign-in, from the token. Used once to write "Signed in" to the audit log. */
+export function sessionId(token: string): string { try { return JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).session_id ?? ""; } catch { return ""; } }
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [config, setConfig] = useState<Config | null>(null);
@@ -58,7 +61,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     catch { throw new ApiError(0, "Cannot reach the clinic server. Check your internet connection."); }
     if (!r.ok) {
       const d = await r.json().catch(() => null);
-      throw new ApiError(r.status, typeof d?.detail === "string" ? d.detail : "Something went wrong. Please try again.");
+      const detail = typeof d?.detail === "string" ? d.detail : "Something went wrong. Please try again.";
+      // The reference (or the HTTP status, if the server sent no message) lets a report be matched with the logs.
+      const code = d?.ref ?? (typeof d?.detail === "string" ? "" : `HTTP ${r.status}`);
+      throw new ApiError(r.status, code ? `${detail} [${code}]` : detail);
     }
     // Lets the notification badge refresh as soon as something is saved.
     if (opt.method && opt.method !== "GET") window.dispatchEvent(new Event("hms:changed"));
@@ -69,7 +75,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const loadMe = useCallback(async (client: SupabaseClient) => {
     const { data } = await client.auth.getSession();
     if (!data.session) { setMe(null); setMfa(false); return; }
-    try { setMe(await call(client, "/me")); setMfa(false); setLoadError(""); }
+    try {
+      setMe(await call(client, "/me")); setMfa(false); setLoadError("");
+      const session = sessionId(data.session.access_token);
+      if (session && stored("signed-in", "") !== session) call(client, "/me/session", { method: "POST", body: { event: "signed_in", session } }).then(() => store("signed-in", session), () => {});
+    }
     catch (e) {
       setMe(null);
       if (e instanceof ApiError && e.message === "MFA_REQUIRED") setMfa(true);
@@ -106,7 +116,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const locale = lang === "bn" ? "bn-BD" : "en-GB";
     return {
       config, supabase, me, ready, mfaNeeded, loadError, lang, setLang, dark, setDark, country, setCountry, zone, setZone, api,
-      t: (s) => (lang === "bn" ? bn[s] ?? s : s), refresh: async () => { if (supabase) await loadMe(supabase); },
+      t: (s) => (lang === "bn" ? bn[s] ?? s : s), refresh: async () => { if (supabase) await loadMe(supabase); }, refreshConfig: async () => setConfig(await api("/public/config")),
       emergency: country === "BD" ? config?.clinic?.emergency_number || "999" : COUNTRIES[country].number,
       fmt: (iso, style = "full") => new Intl.DateTimeFormat(locale, { timeZone: zone, ...(style === "time" ? { hour: "2-digit", minute: "2-digit", hour12: true }
         : style === "date" ? { day: "numeric", month: "short", year: "numeric" } : style === "short" ? { day: "numeric", month: "short" }

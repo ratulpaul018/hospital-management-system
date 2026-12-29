@@ -10,8 +10,9 @@ import { one, type Row, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { type Call, endpoint, parse } from "../http.ts";
 import { provider } from "../llm.ts";
-import { consent, notifySide, sameSecret } from "../notify.ts";
+import { consent, notifyClinicians, notifySide, sameSecret } from "../notify.ts";
 import { check } from "../safety.ts";
+import { whenText } from "../scheduling.ts";
 
 export const comms = new Hono();
 const Text = z.object({ text: z.string().min(1).max(2000) });
@@ -193,9 +194,9 @@ endpoint(comms, "POST", "/conversations/:id/close", { access: CHAT_STAFF }, asyn
 });
 
 // ---------- escalations and tasks ----------
-endpoint(comms, "GET", "/escalations", { access: ["doctor", "nurse"] }, async ({ tx, c }) => {
+endpoint(comms, "GET", "/escalations", { access: ["doctor", "nurse"] }, async ({ tx, user, c }) => {
   const { status } = await parse(z.object({ status: z.enum(["active", "resolved"]).default("active") }), c.req.query());
-  const list = await tx`select e.*, p.full_name as patient, p.phone, a.full_name as acknowledged_name from escalations e
+  const list = await tx`select e.*, e.acknowledged_by = ${user.id} as mine, p.full_name as patient, p.phone, a.full_name as acknowledged_name from escalations e
     left join patients p on p.id = e.patient_id left join users a on a.id = e.acknowledged_by
     where (e.status = 'resolved') = ${status === "resolved"} order by (e.status = 'open') desc, (e.urgency = 'emergency') desc, e.created_at limit 100`;
   return await Promise.all(list.map(async ({ summary_enc, resolution_enc, ...e }) => ({ ...e, messages: (await decJson(summary_enc)).messages, resolution: await dec(resolution_enc) })));
@@ -205,6 +206,17 @@ endpoint(comms, "POST", "/escalations/:id/acknowledge", { access: ["doctor", "nu
   const r = await tx`update escalations set status = 'acknowledged', acknowledged_by = ${user.id}, acknowledged_at = now() where id::text = ${id} and status = 'open'`;
   if (!r.count) throw new ApiError(409, "Someone has already taken this case.");
   await audit(tx, user, "escalation.acknowledged", "escalation", id);
+  return { ok: true };
+});
+
+/** Gives a case back, so that another clinician can take it. The response time starts again and everyone is alerted again. */
+endpoint(comms, "POST", "/escalations/:id/release", { access: ["doctor", "nurse"] }, async ({ tx, user, id }) => {
+  const e = await one(tx`update escalations set status = 'open', acknowledged_by = null, acknowledged_at = null, level = 1,
+      sla_due_at = now() + case urgency when 'emergency' then interval '5 minutes' else interval '30 minutes' end
+    where id::text = ${id} and status = 'acknowledged' and acknowledged_by = ${user.id} returning id, ref, urgency, sla_due_at`);
+  if (!e) throw new ApiError(409, "Only the person who took this case can hand it back.");
+  await notifyClinicians(tx, `esc:${e.id}:released:${e.sla_due_at.getTime()}`, { ref: e.ref, urgency: e.urgency, when: whenText(e.sla_due_at) });
+  await audit(tx, user, "escalation.released", "escalation", id);
   return { ok: true };
 });
 

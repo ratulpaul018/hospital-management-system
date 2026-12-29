@@ -13,7 +13,7 @@ export const knowledge = new Hono();
 
 endpoint(knowledge, "GET", "/knowledge", { access: ["admin", "nurse", "doctor", "receptionist", "auditor"] }, async ({ tx, user }) => ({
   documents: await tx`select d.id, d.group_id, d.version, d.collection, d.title, d.source_name, d.status, d.expires_at, d.created_at, d.approved_at, d.content,
-      coalesce(c.full_name, '') as owner, coalesce(a.full_name, '') as approver, d.expires_at < current_date as expired,
+      coalesce(c.full_name, '') as owner, coalesce(a.full_name, '') as approver, d.expires_at < current_date as expired, d.created_by = ${user.id} as mine,
       (select count(*) from kb_chunks k where k.document_id = d.id) as chunks,
       exists (select 1 from kb_chunks k where k.document_id = d.id and k.embedding is not null) as embedded
     from kb_documents d left join users c on c.id = d.created_by left join users a on a.id = d.approved_by
@@ -37,7 +37,8 @@ const NewDocument = z.object({
   title: z.string().min(3).max(200), collection: z.enum(["clinic_info", "clinical_approved", "internal"]), content: z.string().max(200_000).default(""),
   expires_at: z.iso.date().optional(), replaces: z.string().default(""),
 });
-endpoint(knowledge, "POST", "/knowledge", { access: ["admin", "nurse", "doctor"], status: 201 }, async ({ tx, user, c }) => {
+/** Documents are managed by administrators. A doctor can only be the second person who approves one. */
+endpoint(knowledge, "POST", "/knowledge", { access: ["admin"], status: 201 }, async ({ tx, user, c }) => {
   const form = await readForm(c);
   const b = await parse(NewDocument, Object.fromEntries([...form].filter(([k, v]) => k !== "file" && v !== "")));
   const file = await readFile(form);
@@ -69,7 +70,7 @@ endpoint(knowledge, "POST", "/knowledge/:id/approve", { access: ["admin", "docto
   return { embedded };
 });
 
-endpoint(knowledge, "POST", "/knowledge/:id/archive", { access: ["admin", "doctor"] }, async ({ tx, user, id }) => {
+endpoint(knowledge, "POST", "/knowledge/:id/archive", { access: ["admin"] }, async ({ tx, user, id }) => {
   await tx`update kb_documents set status = 'archived' where id::text = ${id}`;
   await audit(tx, user, "knowledge.archived", "kb_document", id);
   return { ok: true };

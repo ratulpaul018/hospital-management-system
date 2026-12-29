@@ -1,2 +1,3 @@
-/** The same booking steps, inside the workspace with its menu. */
-export { default } from "../../book/page";
+"use client";
+import { Booking } from "@/components/booking";
+export default function Page() { return <Booking workspace />; }

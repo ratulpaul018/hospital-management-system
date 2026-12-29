@@ -22,6 +22,7 @@ export default function Login() {
     if (!supabase || checking.current || !(me || mfaNeeded)) return;
     supabase.auth.getSession().then(({ data }) => { if (data.session && !checking.current) router.replace(safeNext()); });
   }, [me, mfaNeeded, router, supabase]);
+  useEffect(() => { try { sessionStorage.removeItem("signed-out"); } catch { /* private mode */ } }, []);
   useEffect(() => { try { const r = localStorage.getItem("role"); if (r && PORTALS[r]) setRole(r); } catch { /* private mode */ } }, []);
   const pickRole = (r: string) => { setRole(r); setError(""); try { localStorage.setItem("role", r); } catch { /* private mode */ } };
   useEffect(() => { // the button works only when Google is really enabled in Supabase
@@ -70,7 +71,7 @@ export default function Login() {
         <Btn type="submit" disabled={busy || !supabase}>{t(mode === "up" ? "Create an account" : mode === "forgot" ? "Send" : "Sign in")}</Btn>
         <p className="text-sm text-soft">{mode === "in" ? (role === "Patient" ? <>{t("New here?")} <button type="button" className="font-bold text-link" onClick={() => change("up")}>{t("Create an account")}</button></> : t("Staff accounts are created by the clinic administrator."))
           : <>{t("Already have an account?")} <button type="button" className="font-bold text-link" onClick={() => change("in")}>{t("Sign in")}</button></>}</p>
-        {mode !== "forgot" && <div><Btn kind="outline" className="w-full" disabled={!google} onClick={() => supabase?.auth.signInWithOAuth({ provider: "google", options: { redirectTo: `${location.origin}/login` } })}>{t("Continue with Google")}</Btn>{!google && <p className="mt-2 text-xs text-soft">{t("Google sign-in is not set up yet")}</p>}</div>}
+        {mode !== "forgot" && google && <Btn kind="outline" className="w-full" onClick={() => supabase?.auth.signInWithOAuth({ provider: "google", options: { redirectTo: `${location.origin}/login` } })}>{t("Continue with Google")}</Btn>}
       </form>
     </div>
   </Wrap>;

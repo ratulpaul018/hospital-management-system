@@ -5,12 +5,12 @@ import { one, setting, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { endpoint, parse } from "../http.ts";
 import { provider } from "../llm.ts";
-import { nextFreeWeek, slots } from "../scheduling.ts";
+import { clinicHours, nextFreeWeek, slots } from "../scheduling.ts";
 
 export const publicInfo = new Hono();
 
 endpoint(publicInfo, "GET", "/public/config", { access: "public" }, async ({ tx }) => ({
-  timezone: config.timezone, policy_version: config.policyVersion, clinic: await setting(tx, "clinic"),
+  timezone: config.timezone, policy_version: config.policyVersion, clinic: await setting(tx, "clinic"), hours: await clinicHours(tx),
   ai_enabled: await setting(tx, "ai_enabled"), ai_provider: provider(), demo: config.appEnv === "demo", video_enabled: config.videoEnabled,
 }));
 
@@ -33,7 +33,8 @@ const nextAvailable = async (tx: Tx, id: string) => (await nextFreeWeek(tx, id))
 
 endpoint(publicInfo, "GET", "/public/doctors", { access: "public" }, async ({ tx }) => {
   const doctors = await directory(tx, null);
-  return await Promise.all(doctors.map(async (d) => ({ ...d, next_available: await nextAvailable(tx, d.id) })));
+  const hours = await tx`select doctor_id, weekday, start_time, end_time from doctor_schedules order by weekday, start_time`;
+  return await Promise.all(doctors.map(async (d) => ({ ...d, next_available: await nextAvailable(tx, d.id), schedule: hours.filter((h) => h.doctor_id === d.id) })));
 });
 
 endpoint(publicInfo, "GET", "/public/doctors/:id", { access: "public" }, async ({ tx, id }) => {

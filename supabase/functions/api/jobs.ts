@@ -82,7 +82,7 @@ async function escalateUnacknowledged(): Promise<void> {
         sla_due_at = now() + case urgency when 'emergency' then interval '5 minutes' else interval '30 minutes' end
       where status = 'open' and sla_due_at < now() and level < 5 returning id, ref, urgency, level, sla_due_at`;
     for (const e of late) {
-      await notifyStaff(tx, ["doctor", "nurse", "admin"], "escalation_alert", `esc:${e.id}:${e.level}`,
+      await notifyStaff(tx, ["doctor", "nurse", "admin"], "escalation_alert", `esc:${e.id}:${e.level}:${e.sla_due_at.getTime()}`,
         { ref: e.ref, urgency: `OVERDUE ${e.urgency}`, when: whenText(e.sla_due_at) });
     }
   });

@@ -2,9 +2,9 @@
 import type { User } from "./auth.ts";
 import { audit } from "./audit.ts";
 import { config } from "./config.ts";
-import { one, type Row, type Tx } from "./db.ts";
+import { one, type Row, setting, type Tx } from "./db.ts";
 import { ApiError } from "./errors.ts";
-import { notifyPatient } from "./notify.ts";
+import { notifyPatient, notifyStaff } from "./notify.ts";
 
 const NEXT: Record<string, string[]> = {
   confirmed: ["checked_in", "cancelled", "no_show"],
@@ -37,8 +37,14 @@ export function dayText(day: string): string {
   return `${p.day} ${p.month} ${p.year}`;
 }
 
+/** 0 = Monday ... 6 = Sunday, the same numbers as doctor_schedules.weekday. */
+const weekdayOf = (day: string) => (new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7;
+export type Hours = { closed_days: number[]; open: string; close: string };
+export const clinicHours = async (tx: Tx): Promise<Hours> => (await setting(tx, "hours")) ?? { closed_days: [], open: "09:00", close: "20:00" };
+
 export async function slots(tx: Tx, doctorId: string, start: string, days = 1): Promise<Date[]> {
-  return (await tx`select t from free_slots(${doctorId}, ${start}, ${days}, ${config.timezone}) t`).map((r) => r.t);
+  const closed = (await clinicHours(tx)).closed_days;
+  return (await tx`select t from free_slots(${doctorId}, ${start}, ${days}, ${config.timezone}) t`).map((r) => r.t).filter((t) => !closed.includes(weekdayOf(clinicDay(t))));
 }
 
 /** The first week, of the next three, that has free times. */
@@ -120,4 +126,39 @@ export async function undoStatus(tx: Tx, user: User, appointmentId: string, from
   // A "you missed your appointment" message that has not left yet is withdrawn.
   if (from === "no_show") await tx`delete from outbox_events where dedupe_key like ${`appointment_missed:${appointmentId}%`} and status = 'pending'`;
   await audit(tx, user, `appointment.undo_${from}`, "appointment", appointmentId);
+}
+
+/** Undoes a cancellation: only for the person who cancelled, within 10 minutes, and only while the time is still free. */
+export async function restore(tx: Tx, user: User, appt: Row): Promise<void> {
+  await tx`select pg_advisory_xact_lock(hashtextextended(${`${appt.doctor_id}:${clinicDay(appt.starts_at)}`}, 0))`;
+  const a = await one(tx`select status, cancelled_by, cancelled_at > now() - interval '10 minutes' as recent from appointments where id = ${appt.id} for update`);
+  if (a.status !== "cancelled" || a.cancelled_by !== user.id || !a.recent) throw new ApiError(409, "This cancellation can no longer be undone.");
+  if (!(await slots(tx, appt.doctor_id, clinicDay(appt.starts_at))).some((t) => t.getTime() === appt.starts_at.getTime())) {
+    throw new ApiError(409, "That time is no longer available. Please choose another.");
+  }
+  try {
+    await tx.savepoint((inner) => inner`update appointments set status = 'confirmed', cancel_reason = null, cancelled_at = null, cancelled_by = null, updated_at = now() where id = ${appt.id}`);
+  } catch (ex) {
+    if ((ex as { code?: string }).code === "23P01") throw new ApiError(409, "That time overlaps another appointment. Please choose another.");
+    throw ex;
+  }
+  await audit(tx, user, "appointment.restored", "appointment", appt.id);
+  await notifyAbout(tx, appt.id, "appointment_confirmed", `:restored:${Date.now()}`);
+}
+
+/** Marks a doctor as away. Patients with a visit in that time are told, and the front desk gets one task to move them. */
+export async function addTimeOff(tx: Tx, user: User, doctorId: string, from: Date, to: Date): Promise<{ appointments_to_move: number }> {
+  if (to <= from) throw new ApiError(422, "The end must be after the start.");
+  if (to <= new Date()) throw new ApiError(422, "This time has already passed.");
+  await tx`insert into doctor_time_off (doctor_id, starts_at, ends_at) values (${doctorId}, ${from}, ${to})`;
+  const clashes = await tx`select id, starts_at from appointments where doctor_id::text = ${doctorId} and status = 'confirmed' and starts_at < ${to} and ends_at > ${from} order by starts_at`;
+  for (const a of clashes) await notifyAbout(tx, a.id, "doctor_unavailable", `:${Math.floor(a.starts_at.getTime() / 1000)}`);
+  if (clashes.length) {
+    const { full_name } = await one(tx`select full_name from doctors where id::text = ${doctorId}`);
+    const title = `Move ${clashes.length} appointment(s): ${full_name} is away from ${whenText(from)}`;
+    const task = await one(tx`insert into tasks (kind, title) values ('reschedule', ${title}) returning id`);
+    await notifyStaff(tx, ["receptionist"], "staff_task", `task:${task.id}`, { title });
+  }
+  await audit(tx, user, "doctor.time_off", "doctor", doctorId);
+  return { appointments_to_move: clashes.length };
 }
