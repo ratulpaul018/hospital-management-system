@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { ownPatient, type User } from "../auth.ts";
 import { config } from "../config.ts";
+import { decJson } from "../crypto.ts";
 import { one, type Row, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { endpoint, parse } from "../http.ts";
@@ -21,7 +22,7 @@ async function owned(tx: Tx, user: User, id: string): Promise<Row> {
 
 const Range = z.object({ start: z.iso.date().optional(), end: z.iso.date().optional() });
 endpoint(appointments, "GET", "/appointments", { access: ["patient", "doctor", "receptionist", "nurse", "admin"] }, async ({ tx, user, c }) => {
-  const list = tx`select a.id, a.patient_id, a.doctor_id, a.starts_at, a.ends_at, a.visit_type, a.status, a.serial_no, a.source, a.mode,
+  const list = tx`select a.id, a.patient_id, a.doctor_id, a.starts_at, a.ends_at, a.visit_type, a.status, a.serial_no, a.source, a.mode, a.cancel_reason, a.created_at,
     p.full_name as patient, p.phone, p.identity_verified_at is not null as verified, d.full_name as doctor, s.name as specialty, s.name_bn as specialty_bn,
     exists (select 1 from reviews r where r.appointment_id = a.id) as reviewed,
     ${user.role === "patient" || user.role === "doctor" ? tx`(select v.link from video_calls v where v.appointment_id = a.id and v.starts_at = a.starts_at)` : tx`null`} as call_link
@@ -29,8 +30,13 @@ endpoint(appointments, "GET", "/appointments", { access: ["patient", "doctor", "
   if (user.role === "patient") return user.patient_id ? await tx`${list} where a.patient_id = ${user.patient_id} order by a.starts_at desc limit 200` : [];
   const { start = clinicDay(), end } = await parse(Range, c.req.query());
   const zone = config.timezone, after = addDays(end ?? start, 1);
-  return await tx`${list} where a.starts_at >= ${start}::date::timestamp at time zone ${zone} and a.starts_at < ${after}::date::timestamp at time zone ${zone}
+  const day = await tx`${list} where a.starts_at >= ${start}::date::timestamp at time zone ${zone} and a.starts_at < ${after}::date::timestamp at time zone ${zone}
     ${user.role === "doctor" ? tx`and a.doctor_id = ${user.doctor_id}` : tx``} order by a.starts_at limit 1000`;
+  if (user.role !== "doctor" || !day.length) return day;
+  // The doctor also sees why the patient is coming, from the intake form sent for that visit.
+  const forms = await tx`select distinct on (appointment_id) appointment_id, answers_enc from intake_forms where appointment_id = any(${day.map((a) => a.id)}) order by appointment_id, created_at desc`;
+  const reasons = new Map(await Promise.all(forms.map(async (f) => [f.appointment_id, (await decJson(f.answers_enc)).reason] as const)));
+  return day.map((a) => ({ ...a, reason: reasons.get(a.id) ?? null }));
 });
 
 const Booking = z.object({ doctor_id: z.string(), starts_at: Instant, visit_type: z.enum(["Consultation", "Follow-up", "Review"]).default("Consultation"), mode: z.enum(["clinic", "phone", "video"]).default("clinic"), patient_id: z.string().nullish() });

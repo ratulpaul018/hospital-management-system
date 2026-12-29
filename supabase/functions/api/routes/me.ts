@@ -33,6 +33,14 @@ endpoint(me, "PUT", "/me/language", { access: "signed-in", body: z.object({ lang
   return { ok: true };
 });
 
+/** Sign-in happens at Supabase Auth, so the website reports it here for the audit log. Each session is recorded once. */
+endpoint(me, "POST", "/me/session", { access: "signed-in", body: z.object({ event: z.enum(["signed_in", "signed_out"]), session: z.string().regex(/^[0-9a-f-]{8,40}$/i) }), limit: ({ user }) => rateLimit("session", user!.id, 60, 3600) }, async ({ tx, user, body }) => {
+  const action = `account.${body.event}`;
+  await tx`select pg_advisory_xact_lock(hashtextextended(${`session:${body.session}`}, 0))`;
+  if (!await one(tx`select 1 from audit_logs where action = ${action} and actor_id = ${user.id} and entity_id = ${body.session} limit 1`)) await audit(tx, user, action, "session", body.session);
+  return { ok: true };
+});
+
 const Profile = z.object({
   full_name: z.string().min(2).max(120), date_of_birth: z.iso.date(), sex: z.enum(["female", "male", "other"]),
   phone: z.string().max(30).refine(isMobile, "Enter an 11-digit mobile number starting with 01.").transform(mobile), address: z.string().max(300).default(""),
@@ -115,8 +123,9 @@ endpoint(me, "GET", "/me/notifications", { access: "signed-in" }, async ({ tx, u
     const seen = new Set((await tx`select key from notification_reads where user_id = ${user.id} and key = any(${out.map((n) => n.key)})`).map((r) => r.key));
     return out.map((n) => ({ ...n, read: seen.has(n.key) }));
   };
-  const count = async (query: PromiseLike<Row[]>): Promise<number> => (await one(query)).n;
-  let n: number;
+  // For staff the key also holds the newest item, so that a new case is unread again even when the total stays the same.
+  const count = async (query: PromiseLike<Row[]>): Promise<number> => { const r = await one(query); last = r.last ?? 0; return r.n; };
+  let n: number, last: string | number = 0;
   if (user.role === "patient") {
     if (!user.patient_id) {
       add("profile", "Complete your patient profile", "রোগীর প্রোফাইল পূরণ করুন", "/app/settings", true);
@@ -144,15 +153,15 @@ endpoint(me, "GET", "/me/notifications", { access: "signed-in" }, async ({ tx, u
     }
     return await done();
   }
-  if (["doctor", "nurse", "admin"].includes(user.role) && (n = await count(tx`select count(*) as n from escalations where status = 'open'`))) {
-    add(`cases:${n}`, `${n} open clinical case(s)`, `${n}টি খোলা ক্লিনিক্যাল কেস`, user.role === "admin" ? "/app" : "/app/escalations", true, n);
+  if (["doctor", "nurse", "admin"].includes(user.role) && (n = await count(tx`select count(*) as n, max(ref) as last from escalations where status = 'open'`))) {
+    add(`cases:${n}:${last}`, `${n} open clinical case(s)`, `${n}টি খোলা ক্লিনিক্যাল কেস`, user.role === "admin" ? "/app" : "/app/escalations", true, n);
   }
-  if (["receptionist", "nurse"].includes(user.role) && (n = await count(tx`select count(*) as n from tasks where status = 'open'`))) add(`tasks:${n}`, `${n} open task(s)`, `${n}টি কাজ বাকি`, "/app/tasks", false, n);
-  if (user.role !== "auditor" && (n = await count(tx`select count(*) as n from messages where from_patient and read_at is null
-      and ${user.role === "doctor" ? tx`side = 'doctor' and doctor_id = ${user.doctor_id}` : tx`side = ${user.role === "admin" ? "admin" : "staff"}`}`))) add(`messages:${n}`, `${n} unread message(s)`, `${n}টি অপঠিত বার্তা`, "/app/messages", false, n);
+  if (["receptionist", "nurse"].includes(user.role) && (n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from tasks where status = 'open'`))) add(`tasks:${n}:${last}`, `${n} open task(s)`, `${n}টি কাজ বাকি`, "/app/tasks", false, n);
+  if (user.role !== "auditor" && (n = await count(tx`select count(*) as n, max(id) as last from messages where from_patient and read_at is null
+      and ${user.role === "doctor" ? tx`side = 'doctor' and doctor_id = ${user.doctor_id}` : tx`side = ${user.role === "admin" ? "admin" : "staff"}`}`))) add(`messages:${n}:${last}`, `${n} unread message(s)`, `${n}টি অপঠিত বার্তা`, "/app/messages", false, n);
   if (user.role === "admin") {
-    if ((n = await count(tx`select count(*) as n from outbox_events where status = 'dead'`))) add(`dead:${n}`, `${n} notification(s) could not be delivered`, `${n}টি নোটিফিকেশন পাঠানো যায়নি`, "/app/automation", true, n);
-    if ((n = await count(tx`select count(*) as n from kb_documents where status = 'pending'`))) add(`approvals:${n}`, `${n} document(s) waiting for approval`, `${n}টি ডকুমেন্ট অনুমোদনের অপেক্ষায়`, "/app/knowledge", false, n);
+    if ((n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from outbox_events where status = 'dead'`))) add(`dead:${n}:${last}`, `${n} notification(s) could not be delivered`, `${n}টি নোটিফিকেশন পাঠানো যায়নি`, "/app/automation", true, n);
+    if ((n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from kb_documents where status = 'pending'`))) add(`approvals:${n}:${last}`, `${n} document(s) waiting for approval`, `${n}টি ডকুমেন্ট অনুমোদনের অপেক্ষায়`, "/app/knowledge", false, n);
   }
   return await done();
 });

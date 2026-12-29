@@ -14,7 +14,7 @@ import { askJson, mask, provider } from "./llm.ts";
 import { notifyClinicians, notifyStaff } from "./notify.ts";
 import { answer, coverage, type Source, stem, terms } from "./rag.ts";
 import { BOOKING, check, clearNo, pattern, unsafeOutput, type Verdict, verdict } from "./safety.ts";
-import { book, clinicDay, dayText, nextFreeWeek, setStatus, whenText } from "./scheduling.ts";
+import { book, clinicDay, clinicHours, dayText, nextFreeWeek, setStatus, whenText } from "./scheduling.ts";
 import { type Lang, TEXT } from "./texts.ts";
 
 type Agent = "receptionist" | "appointment" | "patient_support" | "intake" | "follow_up" | "administrative" | "escalation";
@@ -42,6 +42,8 @@ const INTENTS: [Intent, RegExp][] = ([ // first match wins
   ["book", BOOKING],
   ["greeting", String.raw`^\W*(hi|hello|hey|salam|assalamu?\s*alaikum|good (morning|evening|afternoon)|হ্যালো|হাই|সালাম|আসসালামু আলাইকুম)\W*$`],
 ] as [Intent, string][]).map(([intent, p]) => [intent, pattern(p.normalize("NFC"))]);
+/** Bangla written in English letters. Only words that are not also English, so one match is enough. */
+const BANGLISH = pattern(String.raw`\b(kokhon|kothay|kobe|koto|taka|amar|amake|apnar|apnader|apni|lagbe|korte|korbo|korben|hocche|hochche|hoche|hoyeche|boshen|bosen|dekhabo|dekhate|dekhan|achen|achhen|kibhabe|kivabe|parbo|parchi|pari na|byatha|betha|bukey?|shashkoshto|shash|nite chai|doctor er|daktar|bachao|bachan)\b`);
 const PRICE_WORD = pattern(PRICE.normalize("NFC"));
 /** Words that ask for the whole price list, or that fit every doctor, so they must not narrow the list. */
 const LIST_WORD = pattern(String.raw`^(services?|list|all|dr|সেবা|সেবার|তালিকা|ডা)$`);
@@ -239,14 +241,32 @@ async function appointment(s: Turn): Promise<Reply> {
 
   const doctor = doctors.find((d) => d.id === flow.doctor);
   if (doctor && flow.slot) return await finishBooking(s, flow, doctor, kind === "confirm" && value === "yes");
-  if (doctor) return await offerSlots(s, doctor);
+  const asking = s.intent === "availability" && !action; // "When does Dr. Hasan sit?" gets the weekly hours, not only a booking
+  if (doctor) return await offerSlots(s, doctor, asking ? `${await sittingHours(s, [doctor])}\n\n` : "");
   const name = (x: Row) => either(s, x.name, x.name_bn);
   const chosen = specialties.find((x) => x.id === flow.specialty);
   if (chosen) {
     return { reply: say(s.lang, "doctor", { x: name(chosen) }), quick: doctors.filter((d) => d.specialty_id === chosen.id).map((d) => button(d.full_name, `doctor:${d.id}`)) };
   }
   if (!specialties.length) return { reply: say(s.lang, "no_doctors"), quick: [human(s)] };
+  if (asking && doctors.length) {
+    delete memory.flow; // a question, not the start of a booking
+    return { reply: `${either(s, "Our doctors' usual hours:", "ডাক্তারদের নিয়মিত সময়:")}\n${await sittingHours(s, doctors.slice(0, 12))}`, grounded: true, quick: doctors.slice(0, 6).map((d) => button(d.full_name, `doctor:${d.id}`)) };
+  }
   return { reply: say(s.lang, "specialty"), quick: specialties.map((x) => button(name(x), `specialty:${x.id}`)) };
+}
+
+/** One line for each doctor: "• Dr. A Hasan: Mon, Tue 09:00-13:00". */
+async function sittingHours(s: Turn, doctors: Row[]): Promise<string> {
+  const shifts = await s.tx`select doctor_id, weekday, to_char(start_time, 'HH24:MI') || '-' || to_char(end_time, 'HH24:MI') as hours from doctor_schedules
+    where doctor_id = any(${doctors.map((d) => d.id)}) order by start_time, weekday`;
+  const { closed_days } = await clinicHours(s.tx), local = (x: string) => s.lang === "bn" ? x.replace(/\d/g, (n) => "০১২৩৪৫৬৭৮৯"[+n]) : x;
+  const day = (n: number) => new Intl.DateTimeFormat(s.lang === "bn" ? "bn-BD" : "en-GB", { weekday: "short", timeZone: "UTC" }).format(new Date(Date.UTC(2024, 0, 1 + n)));
+  return doctors.map((d) => {
+    const byHours = Map.groupBy(shifts.filter((x) => x.doctor_id === d.id && !closed_days.includes(x.weekday)), (x) => x.hours as string);
+    const text = [...byHours].map(([hours, days]) => `${days.map((x) => day(x.weekday)).join(", ")} ${local(hours)}`).join("; ");
+    return `• ${d.full_name}: ${text || either(s, "no regular hours, please ask the front desk", "নিয়মিত সময় নেই, ফ্রন্ট ডেস্কে জিজ্ঞাসা করুন")}`;
+  }).join("\n");
 }
 
 async function offerSlots(s: Turn, doctor: Row, prefix = ""): Promise<Reply> {
@@ -380,7 +400,7 @@ const AGENTS: Record<Agent, (s: Turn) => Promise<Reply>> = {
 /** Runs one turn and saves conversation state. The caller stores the messages. */
 export async function respond(tx: Tx, user: User | null, conv: Row, text: string, action: string): Promise<Required<Reply> & { agent: Agent }> {
   const began = performance.now(), memory: Memory = conv.state;
-  if (/[\u0980-\u09FF]/.test(text)) conv.language = "bn";
+  if (/[\u0980-\u09FF]/.test(text) || (!action && BANGLISH.test(text))) conv.language = "bn";
   if (await setting(tx, "ai_enabled") !== true) { // kill switch: safety rules still run, everything else goes to staff
     conv.ai_consent = false;
     if (action === "go:resume" || (conv.handled_by !== "human" && check(text).level === "none" && !memory.screening && !memory.details)) action = "go:human";

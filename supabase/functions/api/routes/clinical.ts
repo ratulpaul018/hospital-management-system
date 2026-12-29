@@ -8,7 +8,7 @@ import { dec, decJson, enc, encJson } from "../crypto.ts";
 import { one, type Row, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { type Call, endpoint } from "../http.ts";
-import { addDays, clinicDay, setStatus } from "../scheduling.ts";
+import { addDays, addTimeOff, clinicDay, setStatus } from "../scheduling.ts";
 
 export const clinical = new Hono();
 
@@ -19,6 +19,31 @@ function doctorEndpoint<S extends z.ZodType = z.ZodUndefined>(method: "GET" | "P
     return handler(call);
   });
 }
+
+doctorEndpoint("GET", "/clinical/profile", {}, async ({ tx, user }) => ({
+  ...await one(tx`select d.id, d.full_name, d.full_name_bn, d.title, d.qualifications, d.bio, d.consultation_minutes, d.fee_bdt, d.is_active, s.name as specialty, s.name_bn as specialty_bn
+    from doctors d join specialties s on s.id = d.specialty_id where d.id = ${user.doctor_id}`),
+  schedule: await tx`select weekday, start_time, end_time from doctor_schedules where doctor_id = ${user.doctor_id} order by weekday, start_time`,
+  time_off: await tx`select id, starts_at, ends_at from doctor_time_off where doctor_id = ${user.doctor_id} and ends_at > now() order by starts_at`,
+}));
+
+// Name, specialty, fee and weekly shifts stay with the administrator, because bookings and prices depend on them.
+const Profile = z.object({ full_name_bn: z.string().max(120).default(""), qualifications: z.string().max(300).default(""), bio: z.string().max(2000).default("") });
+doctorEndpoint("PUT", "/clinical/profile", { body: Profile }, async ({ tx, user, body }) => {
+  await tx`update doctors set full_name_bn = ${body.full_name_bn.trim() || null}, qualifications = ${body.qualifications}, bio = ${body.bio} where id = ${user.doctor_id}`;
+  await audit(tx, user, "doctor.profile_saved", "doctor", user.doctor_id);
+  return { ok: true };
+});
+
+doctorEndpoint("POST", "/clinical/time-off", { body: z.object({ starts_at: z.iso.datetime({ offset: true }), ends_at: z.iso.datetime({ offset: true }) }), status: 201 }, ({ tx, user, body }) =>
+  addTimeOff(tx, user, user.doctor_id!, new Date(body.starts_at), new Date(body.ends_at)));
+
+doctorEndpoint("POST", "/clinical/time-off/:id/cancel", {}, async ({ tx, user, id }) => {
+  const r = await tx`delete from doctor_time_off where id::text = ${id} and doctor_id = ${user.doctor_id} and ends_at > now()`;
+  if (!r.count) throw new ApiError(404, "Leave not found");
+  await audit(tx, user, "doctor.time_off_cancelled", "doctor", user.doctor_id);
+  return { ok: true };
+});
 
 async function myVisit(tx: Tx, user: User, id: string): Promise<Row> {
   const a = await one(tx`select a.*, p.full_name as patient, p.date_of_birth, p.sex from appointments a join patients p on p.id = a.patient_id

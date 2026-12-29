@@ -386,20 +386,23 @@ test("the assistant can be switched off, and emergencies still work", async () =
 test("knowledge needs a second person, and old versions are never used", async () => {
   const word = `zorblax${crypto.randomUUID().slice(0, 6)}`;
   const add = async (content: string, more: Record<string, string> = {}) =>
-    (await api("nurse", "POST", "/knowledge", { form: { title: `Test ${word}`, collection: "clinic_info", content, ...more } })).body.id;
+    (await api("admin", "POST", "/knowledge", { form: { title: `Test ${word}`, collection: "clinic_info", content, ...more } })).body.id;
   const ask = async () => (await api("nurse", "POST", "/knowledge/test", { json: { text: `where is the ${word} lounge` } })).body.filter((x: Json) => x.text.includes(word)).map((x: Json) => x.text).join(" ");
   const approve = async (who: string, id: string) => (await api(who, "POST", `/knowledge/${id}/approve`)).status;
   const d1 = await add(`The ${word} lounge is on the third floor of the building.`);
   assert.equal(await ask(), ""); // pending documents are never used
   assert.equal(await approve("nurse", d1), 403);
-  assert.equal(await approve("admin", d1), 200);
+  assert.equal(await approve("admin", d1), 403); // the author cannot approve
+  for (const who of ["dr.hasan", "nurse"]) assert.equal((await api(who, "POST", "/knowledge", { form: { title: "Not allowed", collection: "clinic_info", content: "Only administrators manage documents." } })).status, 403);
+  assert.equal((await api("dr.hasan", "POST", `/knowledge/${d1}/archive`)).status, 403);
+  assert.equal(await approve("dr.hasan", d1), 200);
   assert.match(await ask(), /third floor/);
   const d2 = await add(`The ${word} lounge has moved to the fifth floor.`, { replaces: d1 });
-  assert.equal(await approve("admin", d2), 200);
+  assert.equal(await approve("dr.hasan", d2), 200);
   assert.match(await ask(), /fifth floor/);
   assert.doesNotMatch(await ask(), /third floor/);
   const d3 = await add(`The ${word} lounge expired notice text.`, { replaces: d2, expires_at: "2020-01-01" });
-  await approve("admin", d3);
+  await approve("dr.hasan", d3);
   assert.equal(await ask(), ""); // expired documents are never used
 });
 
@@ -719,4 +722,105 @@ test("phone and video appointments: reminder, private link, and a task when no l
     await db`delete from appointments where id in ${db([phone.body.id, id])}`;
     await db`delete from doctors where full_name = 'Dr. Call Test'`;
   }
+});
+
+// ---------- version 5 ----------
+test("a clinician can hand a case back, and then it alerts again", async () => {
+  await (await Chat.open("sara")).say("I can't breathe");
+  const cases = async (who = "nurse") => (await api(who, "GET", "/escalations")).body;
+  const c = (await cases()).filter((e: Json) => e.status === "open").at(-1), act = async (who: string, what: string) => (await api(who, "POST", `/escalations/${c.id}/${what}`)).status;
+  assert.equal(await act("nurse", "release"), 409);
+  assert.equal(await act("nurse", "acknowledge"), 200);
+  assert.equal((await cases()).find((e: Json) => e.id === c.id).mine, true);
+  assert.equal(await act("dr.hasan", "release"), 409); // only the person who took it
+  const [before] = await db`select count(*)::int as n from outbox_events where dedupe_key like ${`esc:${c.id}:%`}`;
+  assert.equal(await act("nurse", "release"), 200);
+  const [after] = await db`select count(*)::int as n from outbox_events where dedupe_key like ${`esc:${c.id}:%`}`;
+  assert.ok(after.n > before.n);
+  assert.equal((await cases()).find((e: Json) => e.id === c.id).status, "open");
+  assert.equal(await act("dr.hasan", "acknowledge"), 200);
+});
+
+test("closed days have no free times and no shifts", async () => {
+  const d = await doctor("Hasan"), full = (await api("admin", "GET", "/admin/doctors")).body.find((x: Json) => x.id === d.id);
+  const { id: _, specialty: _s, ...row } = full, friday = { weekday: 4, start_time: "09:00", end_time: "10:00" };
+  const save = (schedule: Json[]) => api("admin", "PUT", `/admin/doctors/${d.id}`, { json: { ...row, schedule } });
+  const hours = (json: Json, who = "admin") => api(who, "PUT", "/admin/hours", { json });
+  const weekdays = async () => new Set((await api(null, "GET", `/public/doctors/${d.id}/slots?start=${day(1)}&days=21`)).body.map((t: string) => new Date(Date.parse(t) + 6 * 3_600_000).getUTCDay()));
+  assert.equal((await hours({ closed_days: [], open: "09:00", close: "20:00" }, "reception")).status, 403);
+  assert.equal((await hours({ closed_days: [4], open: "20:00", close: "09:00" })).status, 422);
+  assert.equal((await hours({ closed_days: [0, 1, 2, 3, 4, 5, 6], open: "09:00", close: "20:00" })).status, 422);
+  try {
+    assert.equal((await hours({ closed_days: [4], open: "09:00", close: "20:00" })).status, 200);
+    assert.equal((await save([...full.schedule, friday])).status, 422);
+    await hours({ closed_days: [], open: "09:00", close: "20:00" });
+    assert.equal((await save([...full.schedule, friday])).status, 200);
+    assert.ok((await weekdays()).has(5));
+    assert.equal((await hours({ closed_days: [4], open: "09:00", close: "20:00" })).status, 200);
+    assert.ok(!(await weekdays()).has(5)); // an old Friday shift is no longer offered
+    assert.deepEqual((await api(null, "GET", "/public/config")).body.hours.closed_days, [4]);
+  } finally {
+    await hours({ closed_days: [4], open: "09:00", close: "20:00" });
+    assert.equal((await save(full.schedule)).status, 200);
+  }
+});
+
+test("a doctor edits the own profile and leave, not the fee", async () => {
+  const mine = (await api("dr.hasan", "GET", "/clinical/profile")).body;
+  assert.ok(mine.schedule.length);
+  assert.equal((await api("nurse", "GET", "/clinical/profile")).status, 403);
+  try {
+    assert.equal((await api("dr.hasan", "PUT", "/clinical/profile", { json: { qualifications: "Test degree", bio: "Test bio", fee_bdt: 1 } })).status, 200);
+    const now = (await api("dr.hasan", "GET", "/clinical/profile")).body;
+    assert.deepEqual([now.qualifications, now.bio, now.fee_bdt], ["Test degree", "Test bio", mine.fee_bdt]);
+  } finally {
+    await db`update doctors set qualifications = ${mine.qualifications}, bio = ${mine.bio}, full_name_bn = ${mine.full_name_bn} where id = ${mine.id}`;
+  }
+  const off = (from: number, to: number) => api("dr.hasan", "POST", "/clinical/time-off", { json: { starts_at: `${day(from)}T03:00:00Z`, ends_at: `${day(to)}T03:00:00Z` } });
+  assert.equal((await off(51, 50)).status, 422);
+  assert.equal((await off(-5, -4)).status, 422);
+  assert.equal((await off(50, 51)).status, 201);
+  const [leave] = (await api("dr.hasan", "GET", "/clinical/profile")).body.time_off.filter((x: Json) => x.starts_at.startsWith(day(50)));
+  assert.equal((await api("dr.rahman", "POST", `/clinical/time-off/${leave.id}/cancel`)).status === 200, false);
+  assert.equal((await api("dr.hasan", "POST", `/clinical/time-off/${leave.id}/cancel`)).status, 200);
+});
+
+test("sign-ins are recorded once for each session, and the audit log can be filtered", async () => {
+  const session = crypto.randomUUID();
+  for (let i = 0; i < 2; i++) assert.equal((await api("nurse", "POST", "/me/session", { json: { event: "signed_in", session } })).status, 200);
+  const find = async (q: string) => (await api("admin", "GET", `/admin/audit?${q}`)).body;
+  assert.equal((await find("action=account.signed_in&who=nurse")).filter((l: Json) => l.entity_id === session).length, 1);
+  assert.equal((await find("action=account.signed_in&who=nobody-here")).length, 0);
+  assert.equal((await find("action=signed_in&day=2020-01-01")).length, 0);
+  assert.ok((await find("action=signed_in,signed_out")).length > 0);
+  assert.equal((await api("admin", "GET", "/admin/audit?day=yesterday")).status, 422);
+});
+
+test("a new case is unread again even when the number of cases stays the same", async () => {
+  const key = async () => (await api("nurse", "GET", "/me/notifications")).body.find((n: Json) => n.key.startsWith("cases:"))?.key;
+  await (await Chat.open()).say("I can't breathe");
+  const first = await key(), newest = (await api("nurse", "GET", "/escalations")).body.filter((e: Json) => e.status === "open").sort((a: Json, b: Json) => b.ref - a.ref)[0];
+  await api("nurse", "POST", `/escalations/${newest.id}/acknowledge`);
+  await (await Chat.open()).say("I can't breathe");
+  const second = await key();
+  assert.equal(first.split(":")[1], second.split(":")[1]);
+  assert.notEqual(first, second);
+});
+
+test("the administrator's patient list hides most of the phone number", async () => {
+  const [a] = (await api("admin", "GET", "/patients")).body, r = (await api("reception", "GET", "/patients")).body.find((p: Json) => p.id === a.id);
+  assert.match(a.phone, /^••• \d{4}$/);
+  assert.equal(a.date_of_birth, null);
+  assert.equal(a.age, r.age);
+  assert.ok(r.phone.endsWith(a.phone.slice(-4)) && r.phone.length > 8);
+});
+
+test("asking when a doctor sits gives hours, and Banglish is answered in Bangla", async () => {
+  const all = await (await Chat.open()).say("Doctor kokhon boshen?");
+  assert.match(all.text, /ডাক্তারদের/);
+  assert.match(all.text, /Hasan/);
+  const one = await (await Chat.open()).say("When is Dr. Hasan available?");
+  assert.match(one.text, /Hasan: .*\d\d:\d\d-\d\d:\d\d/);
+  assert.match((await (await Chat.open()).say("amar buke betha, shash nite parchi na")).text, /৯৯৯|999/);
+  assert.match((await (await Chat.open()).say("fee koto taka?")).text, /[ঀ-৿]/);
 });

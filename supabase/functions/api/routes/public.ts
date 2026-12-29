@@ -5,12 +5,12 @@ import { one, setting, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { endpoint, parse } from "../http.ts";
 import { provider } from "../llm.ts";
-import { nextFreeWeek, slots } from "../scheduling.ts";
+import { clinicHours, nextFreeWeek, slots } from "../scheduling.ts";
 
 export const publicInfo = new Hono();
 
 endpoint(publicInfo, "GET", "/public/config", { access: "public" }, async ({ tx }) => ({
-  timezone: config.timezone, policy_version: config.policyVersion, clinic: await setting(tx, "clinic"),
+  timezone: config.timezone, policy_version: config.policyVersion, clinic: await setting(tx, "clinic"), hours: await clinicHours(tx),
   ai_enabled: await setting(tx, "ai_enabled"), ai_provider: provider(), demo: config.appEnv === "demo", video_enabled: config.videoEnabled,
 }));
 

@@ -25,16 +25,19 @@ export const twins = (tx: Tx, p: { id?: string | null; full_name: string; date_o
       or (lower(btrim(full_name)) = lower(btrim(${p.full_name})) and date_of_birth = ${p.date_of_birth}::date))
     order by created_at limit 5`;
 
-endpoint(patients, "GET", "/patients", { access: ["doctor", "nurse", "receptionist", "admin"] }, ({ tx, user, c }) => {
+endpoint(patients, "GET", "/patients", { access: ["doctor", "nurse", "receptionist", "admin"] }, async ({ tx, user, c }) => {
   const like = `%${(c.req.query("q") ?? "").trim()}%`;
-  return tx`select p.id, p.full_name, p.date_of_birth, p.sex, p.phone, p.identity_verified_at, p.possible_duplicate_of,
+  const list = await tx`select p.id, p.full_name, p.date_of_birth, extract(year from age(p.date_of_birth))::int as age, p.sex, p.phone, p.identity_verified_at, p.possible_duplicate_of,
       exists (select 1 from patients o where o.id <> p.id and (
         (coalesce(p.phone, '') <> '' and right(regexp_replace(coalesce(o.phone, ''), '[^0-9]', '', 'g'), 10) = right(regexp_replace(p.phone, '[^0-9]', '', 'g'), 10))
         or (lower(btrim(o.full_name)) = lower(btrim(p.full_name)) and o.date_of_birth = p.date_of_birth))) as duplicate,
-      (select max(starts_at) from appointments a where a.patient_id = p.id and a.status = 'completed') as last_visit
+      (select max(starts_at) from appointments a where a.patient_id = p.id and a.status = 'completed') as last_visit,
+      (select min(starts_at) from appointments a where a.patient_id = p.id and a.status = 'confirmed' and a.starts_at > now() ${user.role === "doctor" ? tx`and a.doctor_id = ${user.doctor_id}` : tx``}) as next_visit
     from patients p where (p.full_name ilike ${like} or p.phone like ${like})
       ${user.role === "doctor" ? tx`and exists (select 1 from appointments a where a.patient_id = p.id and a.doctor_id = ${user.doctor_id})` : tx``}
     order by p.full_name limit 100`;
+  // Administrators run the clinic, not the care: the list shows them enough to tell two people apart. The record itself has the full contact details.
+  return user.role === "admin" ? list.map((p) => ({ ...p, date_of_birth: null, phone: p.phone && `••• ${p.phone.slice(-4)}` })) : list;
 });
 
 const NewPatient = z.object({
@@ -67,7 +70,7 @@ endpoint(patients, "GET", "/patients/:id", { access: "signed-in" }, async ({ tx,
   const basic = {
     patient, clinical_access: mayReadClinical,
     duplicate_id: user.role === "patient" ? null : (await twins(tx, patient))[0]?.id ?? patient.possible_duplicate_of,
-    appointments: await tx`select a.id, a.starts_at, a.status, a.visit_type, a.mode, d.full_name as doctor
+    appointments: await tx`select a.id, a.starts_at, a.status, a.visit_type, a.mode, a.serial_no, d.full_name as doctor
       from appointments a join doctors d on d.id = a.doctor_id where a.patient_id = ${patient.id} order by a.starts_at desc limit 50`,
   };
   if (!mayReadClinical) return basic;

@@ -6,18 +6,17 @@ import type { User } from "../auth.ts";
 import { config } from "../config.ts";
 import { one, type Row, setting, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
-import { endpoint } from "../http.ts";
+import { endpoint, parse } from "../http.ts";
 import { provider } from "../llm.ts";
-import { notifyStaff } from "../notify.ts";
-import { notifyAbout, whenText } from "../scheduling.ts";
+import { addTimeOff, clinicHours, whenText } from "../scheduling.ts";
 
 export const admin = new Hono();
 const ADMIN = ["admin" as const];
 
 // ---------- users ----------
 endpoint(admin, "GET", "/admin/users", { access: ADMIN }, ({ tx }) =>
-  tx`select u.id, u.email, u.full_name, u.role, u.is_active, u.created_at, d.id as doctor_id, d.full_name as doctor_profile
-    from users u left join doctors d on d.user_id = u.id order by (u.role = 'patient'), u.role, u.email limit 500`);
+  tx`select u.id, u.email, u.full_name, u.role, u.is_active, u.created_at, d.id as doctor_id, d.full_name as doctor_profile, l.last_sign_in_at
+    from users u left join doctors d on d.user_id = u.id left join auth.users l on l.id = u.id order by (u.role = 'patient'), u.role, u.email limit 1000`);
 
 /** Supabase Auth creates the login and emails the invitation. This is the only place that uses the secret key. */
 async function inviteLogin(email: string, fullName: string): Promise<string> {
@@ -68,6 +67,8 @@ endpoint(admin, "GET", "/admin/doctors", { access: ADMIN }, ({ tx }) =>
 async function saveDoctor(tx: Tx, user: User, b: z.output<typeof Doctor>, id: string | null): Promise<Row> {
   if (b.user_id && !await one(tx`select 1 from users where id::text = ${b.user_id} and role = 'doctor'`)) throw new ApiError(422, "The linked login must have the doctor role.");
   if (b.schedule.some((s) => s.end_time.slice(0, 5) <= s.start_time.slice(0, 5))) throw new ApiError(422, "Each shift must end after it starts.");
+  const { closed_days } = await clinicHours(tx);
+  if (b.schedule.some((s) => closed_days.includes(s.weekday))) throw new ApiError(422, "A shift is on a day when the clinic is closed. Remove it, or change the closed days first.");
   const { schedule, ...rest } = b, values = { ...rest, fee_bdt: b.fee_bdt ?? null, user_id: b.user_id || null };
   const d = await one(id ? tx`update doctors set ${tx(values)} where id::text = ${id} returning id` : tx`insert into doctors ${tx(values)} returning id`);
   if (!d) throw new ApiError(404, "Doctor not found");
@@ -81,19 +82,8 @@ endpoint(admin, "PUT", "/admin/doctors/:id", { access: ADMIN, body: Doctor }, ({
 
 const TimeOff = z.object({ starts_at: z.iso.datetime({ offset: true }), ends_at: z.iso.datetime({ offset: true }) });
 endpoint(admin, "POST", "/admin/doctors/:id/time-off", { access: ["admin", "receptionist"], body: TimeOff, status: 201 }, async ({ tx, user, id, body }) => {
-  const from = new Date(body.starts_at), to = new Date(body.ends_at);
-  if (to <= from) throw new ApiError(422, "The end must be after the start.");
-  await tx`insert into doctor_time_off (doctor_id, starts_at, ends_at) values (${id}, ${from}, ${to})`;
-  const clashes = await tx`select id, starts_at from appointments where doctor_id::text = ${id} and status = 'confirmed' and starts_at < ${to} and ends_at > ${from} order by starts_at`;
-  for (const a of clashes) await notifyAbout(tx, a.id, "doctor_unavailable", `:${Math.floor(a.starts_at.getTime() / 1000)}`);
-  if (clashes.length) {
-    const { full_name } = await one(tx`select full_name from doctors where id::text = ${id}`);
-    const title = `Move ${clashes.length} appointment(s): ${full_name} is away from ${whenText(from)}`;
-    const task = await one(tx`insert into tasks (kind, title) values ('reschedule', ${title}) returning id`);
-    await notifyStaff(tx, ["receptionist"], "staff_task", `task:${task.id}`, { title });
-  }
-  await audit(tx, user, "doctor.time_off", "doctor", id);
-  return { appointments_to_move: clashes.length };
+  if (!await one(tx`select 1 from doctors where id::text = ${id}`)) throw new ApiError(404, "Doctor not found");
+  return await addTimeOff(tx, user, id, new Date(body.starts_at), new Date(body.ends_at));
 });
 
 endpoint(admin, "GET", "/admin/services", { access: ADMIN }, ({ tx }) => tx`select * from services order by name`);
@@ -113,6 +103,17 @@ endpoint(admin, "PUT", "/admin/clinic", { access: ADMIN, body: Clinic }, async (
   return { ok: true };
 });
 
+const Hours = z.object({ closed_days: z.array(z.number().int().min(0).max(6)).max(6, "The clinic must open on at least one day.").transform((d) => [...new Set(d)].sort()), open: Time, close: Time });
+endpoint(admin, "PUT", "/admin/hours", { access: ADMIN, body: Hours }, async ({ tx, user, body }) => {
+  if (body.close <= body.open) throw new ApiError(422, "Closing time must be after opening time.");
+  await tx`insert into app_settings (key, value) values ('hours', ${tx.json(body)}) on conflict (key) do update set value = excluded.value, updated_at = now()`;
+  await audit(tx, user, "clinic.hours_changed", "setting", "hours");
+  // Booked visits are never cancelled automatically. The administrator is told how many fall on a closed day.
+  const { n } = await one(tx`select count(*) as n from appointments where status = 'confirmed' and starts_at > now()
+    and extract(isodow from starts_at at time zone ${config.timezone})::int - 1 = any(${body.closed_days}::int[])`);
+  return { visits_on_closed_days: n };
+});
+
 endpoint(admin, "PUT", "/admin/ai", { access: ["admin", "doctor"], body: z.object({ enabled: z.boolean() }) }, async ({ tx, user, body }) => {
   await tx`update app_settings set value = ${tx.json(body.enabled)}, updated_at = now() where key = 'ai_enabled'`;
   await audit(tx, user, body.enabled ? "ai.enabled" : "ai.disabled", "setting", "ai_enabled");
@@ -122,7 +123,7 @@ endpoint(admin, "PUT", "/admin/ai", { access: ["admin", "doctor"], body: z.objec
 // ---------- overview, automation, audit ----------
 endpoint(admin, "GET", "/admin/overview", { access: ADMIN }, async ({ tx }) => {
   const zone = config.timezone;
-  const counts = await one(tx`select (select count(*) from patients) as patients,
+  const counts = await one(tx`select (select count(*) from patients) as patients, (select count(*) from doctors where is_active) as doctors,
     (select count(*) from appointments where date_trunc('month', starts_at at time zone ${zone}) = date_trunc('month', now() at time zone ${zone}) and status <> 'cancelled') as appointments,
     (select count(*) from escalations where status = 'open') as alerts,
     (select count(*) from outbox_events where event_type like '%reminder' and status = 'delivered') as delivered,
@@ -138,16 +139,25 @@ endpoint(admin, "GET", "/admin/overview", { access: ADMIN }, async ({ tx }) => {
   };
 });
 
-endpoint(admin, "GET", "/admin/automation", { access: ["admin", "auditor"] }, async ({ tx }) => ({
+const EventFilter = z.object({ status: z.enum(["", "delivered", "waiting", "failed", "dead", "skipped"]).default(""), page: z.coerce.number().int().min(0).max(1000).default(0) });
+endpoint(admin, "GET", "/admin/automation", { access: ["admin", "auditor"] }, async ({ tx, c }) => {
+  const { status, page } = await parse(EventFilter, c.req.query()), wanted = status === "waiting" ? ["pending", "dispatched"] : [status];
+  return {
   n8n_configured: !!config.n8nWebhookUrl, sms_enabled: config.smsEnabled,
   scheduler_running: (await one(tx`select last_run > now() - interval '5 minutes' as ok from private.scheduler`))?.ok ?? false,
+  today: await one(tx`select count(*) as created, count(*) filter (where status = 'delivered') as delivered, count(*) filter (where status in ('failed', 'dead')) as undelivered
+    from outbox_events where created_at >= (now() at time zone ${config.timezone})::date::timestamp at time zone ${config.timezone}`),
+  /** The most recent failure since the last delivery: it tells the administrator what to repair. */
+  problem: (await one(tx`select last_error from outbox_events where last_error is not null and status in ('failed', 'dead') and last_error not like 'Not sent%'
+    and created_at > coalesce((select max(delivered_at) from outbox_events), '-infinity') order by created_at desc limit 1`))?.last_error ?? null,
   counts: await tx`select event_type, status, count(*) as n from outbox_events where created_at > now() - interval '30 days' group by 1, 2 order by 1, 2`,
   events: await tx`select id, event_type, channel, regexp_replace(recipient, '^(.{2}).*(@.*|.{2})$', '\\1***\\2') as recipient, status, attempts, last_error, created_at, delivered_at
-    from outbox_events order by created_at desc limit 100`,
+    from outbox_events ${status ? tx`where status::text = any(${wanted})` : tx``} order by created_at desc, id limit 26 offset ${page * 25}`,
   ai: await tx`select agent, count(*) as turns, count(*) filter (where escalated) as escalated, count(*) filter (where grounded = false) as no_source,
       count(*) filter (where injection_suspected) as injection, round(avg(latency_ms))::int as avg_ms
     from ai_events where created_at > now() - interval '30 days' group by agent order by turns desc`,
-}));
+  };
+});
 
 endpoint(admin, "POST", "/admin/automation/:id/retry", { access: ADMIN }, async ({ tx, user, id }) => {
   const r = await tx`update outbox_events set status = 'pending', attempts = 0, next_attempt_at = now() where id::text = ${id} and status in ('failed', 'dead')`;
@@ -156,10 +166,13 @@ endpoint(admin, "POST", "/admin/automation/:id/retry", { access: ADMIN }, async 
   return { ok: true };
 });
 
-endpoint(admin, "GET", "/admin/audit", { access: ["admin", "auditor"] }, ({ tx, c }) => {
-  const before = Number(c.req.query("before")) || 0;
-  return tx`select l.id, l.at, l.actor_role, coalesce(u.email, '') as actor, l.action, l.entity, l.entity_id, l.ip, l.meta from audit_logs l
-    left join users u on u.id = l.actor_id where l.action ilike ${`%${c.req.query("action") ?? ""}%`} ${before ? tx`and l.id < ${before}` : tx``} order by l.id desc limit 100`;
+const AuditFilter = z.object({ action: z.string().max(100).default(""), who: z.string().max(100).default(""), day: z.union([z.literal(""), z.iso.date()]).default(""), before: z.coerce.number().int().min(0).default(0) });
+endpoint(admin, "GET", "/admin/audit", { access: ["admin", "auditor"] }, async ({ tx, c }) => {
+  const { action, who, day, before } = await parse(AuditFilter, c.req.query()), zone = config.timezone;
+  const names = action.split(",").map((a) => `%${a.trim()}%`);
+  return await tx`select l.id, l.at, l.actor_role, coalesce(u.email, '') as actor, coalesce(u.full_name, '') as actor_name, l.action, l.entity, l.entity_id, l.ip, l.meta from audit_logs l
+    left join users u on u.id = l.actor_id where l.action ilike any(${names}) ${who ? tx`and (u.email ilike ${`%${who}%`} or u.full_name ilike ${`%${who}%`} or l.actor_role::text ilike ${`%${who}%`})` : tx``}
+      ${day ? tx`and l.at >= ${day}::date::timestamp at time zone ${zone} and l.at < (${day}::date + 1)::timestamp at time zone ${zone}` : tx``} ${before ? tx`and l.id < ${before}` : tx``} order by l.id desc limit 100`;
 });
 
 /** Quotes a cell when needed, and stops spreadsheet programs from running a name as a formula. */
