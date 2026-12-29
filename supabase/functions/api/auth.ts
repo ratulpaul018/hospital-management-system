@@ -6,10 +6,13 @@ import { one, transaction, type Tx, sql } from "./db.ts";
 import { ApiError } from "./errors.ts";
 import type { Role } from "./http.ts";
 import { notifyStaff } from "./notify.ts";
+import { atHospital } from "./scope.ts";
 
 export type User = {
   id: string; email: string; full_name: string; role: Role; language: "en" | "bn"; ip: string;
   patient_id: string | null; doctor_id: string | null; identity_verified: boolean;
+  /** For front desk and nurse accounts: the hospital they work for. A manager may edit it. */
+  hospital_id: string | null; hospital: string | null; is_manager: boolean;
   /** Asked for when signing up. It gives no rights: only the role does. */
   access_request: { requested: "staff" | "doctor"; status: "pending" | "approved" | "rejected" } | null;
 };
@@ -37,9 +40,10 @@ async function verify(token: string): Promise<JWTPayload> {
 }
 
 const account = (id: string) => one(sql`
-  select u.*, p.id as patient_id, d.id as doctor_id, p.identity_verified_at is not null as verified,
+  select u.*, p.id as patient_id, d.id as doctor_id, m.hospital_id, h.name as hospital, coalesce(m.is_manager, false) as is_manager, p.identity_verified_at is not null as verified,
     case when r.user_id is not null then jsonb_build_object('requested', r.requested, 'status', r.status) end as access_request
   from users u left join patients p on p.user_id = u.id left join doctors d on d.user_id = u.id
+    left join hospital_members m on m.user_id = u.id and u.role in ('receptionist', 'nurse') left join hospitals h on h.id = m.hospital_id
     left join access_requests r on r.user_id = u.id where u.id = ${id}`);
 
 export async function userFrom(header: string | undefined, ip: string): Promise<User | null> {
@@ -50,6 +54,7 @@ export async function userFrom(header: string | undefined, ip: string): Promise<
   const toUser = (): User => ({
     id: row.id, email: row.email, full_name: row.full_name, role: row.role, language: row.language, ip,
     patient_id: row.patient_id, doctor_id: row.doctor_id, identity_verified: row.verified, access_request: row.access_request,
+    hospital_id: row.hospital_id, hospital: row.hospital, is_manager: row.is_manager,
   });
   if (!row) { // first sign-in: every new account starts as a patient, whatever it asked for
     const meta = (claims.user_metadata ?? {}) as Record<string, unknown>;
@@ -87,8 +92,9 @@ export async function patientAccess(tx: Tx, user: User, patientId: string, clini
     if (ok && clinical && !user.identity_verified) throw new ApiError(403, "IDENTITY_REQUIRED");
   } else if (user.role === "doctor") {
     ok = !!user.doctor_id && !!await one(tx`select 1 from appointments where patient_id::text = ${patientId} and doctor_id = ${user.doctor_id} limit 1`);
-  } else if (user.role === "nurse") ok = true;
-  else if (user.role === "receptionist" || user.role === "admin") ok = !clinical;
+  } else if (user.role === "nurse" || user.role === "receptionist") {
+    ok = (user.role === "nurse" || !clinical) && !!await one(tx`select 1 from patients p where p.id::text = ${patientId} and ${atHospital(tx, tx`p.id`, user.hospital_id)}`);
+  } else if (user.role === "admin") ok = !clinical;
   if (!ok) throw new ApiError(403, "You do not have access to this patient record.");
 }
 

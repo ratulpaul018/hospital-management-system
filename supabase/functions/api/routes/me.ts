@@ -6,16 +6,19 @@ import { ownPatient, rateLimit } from "../auth.ts";
 import { config } from "../config.ts";
 import { one, type Row } from "../db.ts";
 import { ApiError } from "../errors.ts";
-import { endpoint } from "../http.ts";
+import { endpoint, parse } from "../http.ts";
+import { encBytes } from "../crypto.ts";
+import { bytesValue, fileType, readFile, readForm } from "../files.ts";
 import { isContact, isMobile, mobile } from "../phone.ts";
 import { notifyPatient, notifyStaff, sameSecret, sendDirectEmail } from "../notify.ts";
 import { twins } from "./patients.ts";
 import { clinicDay, dayText, whenText } from "../scheduling.ts";
+import { caseScope, patientHospital } from "../scope.ts";
 
 export const me = new Hono();
 
 const bnNumber = (n: number) => new Intl.NumberFormat("bn-BD").format(n);
-const bnDate = (at: Date, time = false) => new Intl.DateTimeFormat("bn-BD", { timeZone: config.timezone, day: "numeric", month: "long", ...(time && { hour: "numeric", minute: "2-digit", hour12: true }) }).format(at);
+const bnDate = (at: Date, time = false, zone = config.timezone) => new Intl.DateTimeFormat("bn-BD", { timeZone: zone, day: "numeric", month: "long", ...(time && { hour: "numeric", minute: "2-digit", hour12: true }) }).format(at);
 
 endpoint(me, "GET", "/me", { access: "signed-in" }, async ({ tx, user }) => {
   const { ip: _, ...account } = user;
@@ -43,8 +46,8 @@ endpoint(me, "POST", "/me/session", { access: "signed-in", body: z.object({ even
 
 const Profile = z.object({
   full_name: z.string().min(2).max(120), date_of_birth: z.iso.date(), sex: z.enum(["female", "male", "other"]),
-  phone: z.string().max(30).refine(isMobile, "Enter an 11-digit mobile number starting with 01.").transform(mobile), address: z.string().max(300).default(""),
-  blood_group: z.string().max(5).default(""), emergency_contact: z.string().max(120).refine(isContact, "Emergency contact needs one 11-digit mobile number starting with 01.").default(""),
+  phone: z.string().max(30).refine(isMobile, "Enter a mobile number: 01XXXXXXXXX, or + and the country code.").transform(mobile), address: z.string().max(300).default(""),
+  blood_group: z.string().max(5).default(""), emergency_contact: z.string().max(120).refine(isContact, "Emergency contact needs one mobile number: 01XXXXXXXXX, or + and the country code.").default(""),
   privacy: z.literal(true), ai_processing: z.boolean().default(false), messaging: z.boolean().default(false),
 });
 endpoint(me, "PUT", "/me/profile", { access: ["patient"], body: Profile }, async ({ tx, user, body: b }) => {
@@ -63,8 +66,9 @@ endpoint(me, "PUT", "/me/profile", { access: ["patient"], body: Profile }, async
     const twin = (await twins(tx, b))[0];
     pid = (await one(tx`insert into patients ${tx({ ...values, user_id: user.id, email: user.email, possible_duplicate_of: twin?.id ?? null })} returning id`)).id;
     if (twin) {
-      const task = await one(tx`insert into tasks (kind, title, patient_id) values ('duplicate', 'Possible duplicate patient record: please review', ${pid}) returning id`);
-      await notifyStaff(tx, ["receptionist"], "staff_task", `task:${task.id}`, { title: "Possible duplicate patient record" });
+      const hospitalId = await patientHospital(tx, twin.id);
+      const task = await one(tx`insert into tasks (kind, title, patient_id, hospital_id) values ('duplicate', 'Possible duplicate patient record: please review', ${pid}, ${hospitalId}) returning id`);
+      await notifyStaff(tx, ["receptionist"], "staff_task", `task:${task.id}`, { title: "Possible duplicate patient record" }, hospitalId);
     }
   }
   await tx`update users set full_name = ${b.full_name} where id = ${user.id}`;
@@ -78,6 +82,26 @@ endpoint(me, "PUT", "/me/profile", { access: ["patient"], body: Profile }, async
   await audit(tx, user, "profile.saved", "patient", pid);
   return { patient_id: pid };
 });
+
+/** A person waiting for doctor access sends their licence for an administrator to check. */
+const Licence = z.object({ specialty_id: z.coerce.number().int(), licence_number: z.string().trim().min(2).max(60), licence_country: z.string().length(2) });
+endpoint(me, "POST", "/me/licence", { access: ["patient"], limit: ({ user }) => rateLimit("licence", user!.id, 10, 3600) }, async ({ tx, user, c }) => {
+  if (user.access_request?.requested !== "doctor" || user.access_request.status !== "pending") throw new ApiError(409, "Only a waiting doctor sign-up can send a licence.");
+  const form = await readForm(c);
+  const b = await parse(Licence, Object.fromEntries(["specialty_id", "licence_number", "licence_country"].map((k) => [k, form.get(k)])));
+  if (!await one(tx`select 1 from specialties where id = ${b.specialty_id}`) || !await one(tx`select 1 from countries where code = ${b.licence_country}`)) throw new ApiError(422, "Choose a specialty and a country.");
+  const file = await readFile(form);
+  const mime = file && fileType(file.data);
+  if (file && !mime) throw new ApiError(415, "Only PDF, PNG and JPEG files are accepted.");
+  if (file && file.data.length > 3 * 1024 * 1024) throw new ApiError(413, "The proof must be smaller than 3 MB.");
+  await tx`update access_requests set specialty_id = ${b.specialty_id}, licence_number = ${b.licence_number}, licence_country = ${b.licence_country} where user_id = ${user.id}`;
+  if (file) await tx`update access_requests set proof_enc = ${bytesValue(tx, await encBytes(file.data))}, proof_name = ${file.name}, proof_mime = ${mime!} where user_id = ${user.id}`;
+  await audit(tx, user, "licence.submitted", "user", user.id);
+  return { ok: true };
+});
+
+endpoint(me, "GET", "/me/licence", { access: ["patient"] }, async ({ tx, user }) =>
+  await one(tx`select specialty_id, licence_number, licence_country, proof_name from access_requests where user_id = ${user.id}`) ?? {});
 
 const codeHash = (userId: string, code: string) => createHmac("sha256", config.encryptionKey).update(`${userId}:${code}`).digest("hex");
 
@@ -133,10 +157,10 @@ endpoint(me, "GET", "/me/notifications", { access: "signed-in" }, async ({ tx, u
     }
     const pid = user.patient_id;
     if (!user.identity_verified) add("identity", "Verify your identity to open your records", "রেকর্ড দেখতে পরিচয় নিশ্চিত করুন", "/app/settings", true);
-    for (const a of await tx`select a.id, a.starts_at, d.full_name as doctor, d.full_name_bn from appointments a join doctors d on d.id = a.doctor_id
+    for (const a of await tx`select a.id, a.starts_at, d.full_name as doctor, d.full_name_bn, h.timezone from appointments a join doctors d on d.id = a.doctor_id join hospitals h on h.id = a.hospital_id
         where a.patient_id = ${pid} and a.status = 'confirmed' and a.starts_at between now() and now() + interval '36 hours'`) {
-      add(`appointment:${a.id}:${a.starts_at.getTime()}`, `Appointment with ${a.doctor}, ${whenText(a.starts_at)}`,
-        `অ্যাপয়েন্টমেন্ট: ${a.full_name_bn || a.doctor}, ${bnDate(a.starts_at, true)}`, "/app/appointments");
+      add(`appointment:${a.id}:${a.starts_at.getTime()}`, `Appointment with ${a.doctor}, ${whenText(a.starts_at, a.timezone)}`,
+        `অ্যাপয়েন্টমেন্ট: ${a.full_name_bn || a.doctor}, ${bnDate(a.starts_at, true, a.timezone)}`, "/app/appointments");
     }
     const visit = await one(tx`select a.id from appointments a where a.patient_id = ${pid} and a.status = 'confirmed' and a.starts_at > now()
         and not exists (select 1 from intake_forms f where f.patient_id = a.patient_id and f.created_at > now() - interval '90 days') order by a.starts_at limit 1`);
@@ -153,13 +177,15 @@ endpoint(me, "GET", "/me/notifications", { access: "signed-in" }, async ({ tx, u
     }
     return await done();
   }
-  if (["doctor", "nurse", "admin"].includes(user.role) && (n = await count(tx`select count(*) as n, max(ref) as last from escalations where status = 'open'`))) {
-    add(`cases:${n}:${last}`, `${n} open clinical case(s)`, `${n}টি খোলা ক্লিনিক্যাল কেস`, user.role === "admin" ? "/app" : "/app/escalations", true, n);
+  if (["doctor", "nurse"].includes(user.role) && (n = await count(tx`select count(*) as n, max(ref) as last from escalations e where status = 'open' and ${caseScope(tx, user)}`))) {
+    add(`cases:${n}:${last}`, `${n} open clinical case(s)`, `${n}টি খোলা ক্লিনিক্যাল কেস`, "/app/escalations", true, n);
   }
-  if (["receptionist", "nurse"].includes(user.role) && (n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from tasks where status = 'open'`))) add(`tasks:${n}:${last}`, `${n} open task(s)`, `${n}টি কাজ বাকি`, "/app/tasks", false, n);
+  if (["receptionist", "nurse"].includes(user.role) && (n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from tasks where status = 'open' and (hospital_id is null or hospital_id = ${user.hospital_id}::uuid)`))) add(`tasks:${n}:${last}`, `${n} open task(s)`, `${n}টি কাজ বাকি`, "/app/tasks", false, n);
   if (user.role !== "auditor" && (n = await count(tx`select count(*) as n, max(id) as last from messages where from_patient and read_at is null
-      and ${user.role === "doctor" ? tx`side = 'doctor' and doctor_id = ${user.doctor_id}` : tx`side = ${user.role === "admin" ? "admin" : "staff"}`}`))) add(`messages:${n}:${last}`, `${n} unread message(s)`, `${n}টি অপঠিত বার্তা`, "/app/messages", false, n);
+      and ${user.role === "doctor" ? tx`side = 'doctor' and doctor_id = ${user.doctor_id}` : user.role === "admin" ? tx`side = 'admin'` : tx`side = 'staff' and hospital_id = ${user.hospital_id}::uuid`}`))) add(`messages:${n}:${last}`, `${n} unread message(s)`, `${n}টি অপঠিত বার্তা`, "/app/messages", false, n);
   if (user.role === "admin") {
+    // Administrators do not read cases, but they are told that some are waiting.
+    if ((n = await count(tx`select count(*) as n, max(ref) as last from escalations where status = 'open'`))) add(`cases:${n}:${last}`, `${n} open clinical case(s)`, `${n}টি খোলা ক্লিনিক্যাল কেস`, "/app", true, n);
     if ((n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from access_requests where status = 'pending'`))) add(`access:${n}:${last}`, `${n} sign-up(s) waiting for approval`, `${n}টি সাইন-আপ অনুমোদনের অপেক্ষায়`, "/app/users", true, n);
     if ((n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from outbox_events where status = 'dead'`))) add(`dead:${n}:${last}`, `${n} notification(s) could not be delivered`, `${n}টি নোটিফিকেশন পাঠানো যায়নি`, "/app/automation", true, n);
     if ((n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from kb_documents where status = 'pending'`))) add(`approvals:${n}:${last}`, `${n} document(s) waiting for approval`, `${n}টি ডকুমেন্ট অনুমোদনের অপেক্ষায়`, "/app/knowledge", false, n);

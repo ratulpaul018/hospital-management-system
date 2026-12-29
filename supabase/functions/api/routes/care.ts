@@ -70,7 +70,7 @@ endpoint(care, "POST", "/me/medicines/:id/taken", { access: ["patient"], body: z
 
 const Answer = z.object({ answer: z.enum(["better", "same", "worse"]), note: z.string().max(2000).default("") });
 endpoint(care, "POST", "/me/check-ins/:id", { access: ["patient"], body: Answer }, async ({ tx, user, id, body }) => {
-  const k = await one(tx`select k.*, d.full_name as doctor from check_ins k join appointments a on a.id = k.appointment_id join doctors d on d.id = a.doctor_id
+  const k = await one(tx`select k.*, d.full_name as doctor, a.hospital_id from check_ins k join appointments a on a.id = k.appointment_id join doctors d on d.id = a.doctor_id
     where k.appointment_id::text = ${id} and k.patient_id = ${ownPatient(user)} and k.asked_at > now() - interval '7 days' for update of k`);
   if (!k) throw new ApiError(404, "This check-in is closed. Please send a question or book a visit.");
   // The answer can change while the check-in is open, because a patient may feel better first and worse later.
@@ -78,13 +78,13 @@ endpoint(care, "POST", "/me/check-ins/:id", { access: ["patient"], body: Answer 
   await audit(tx, user, "check_in.answered", "appointment", id);
   const v = check(body.note), text = `Check-in after the visit to ${k.doctor}: ${body.answer}. ${body.note}`.trim();
   if (v.level === "emergency") {
-    const opened = await openCase({ tx, user, text, verdict: v, conversationId: null }, "emergency");
+    const opened = await openCase({ tx, user, text, verdict: v, conversationId: null, hospitalId: k.hospital_id }, "emergency");
     return { warning: say(user.language, "emergency", { n: await emergencyNumber(tx), ref: opened.ref }), case_ref: opened.ref };
   }
   if (body.answer !== "worse" || (k.answer === "worse" && !body.note)) {
-    if (body.note) await tx`insert into tasks (kind, title, patient_id, assigned_role) values ('check_in', 'A nurse or doctor should read this patient\'s note after the visit', ${k.patient_id}, 'nurse')`;
+    if (body.note) await tx`insert into tasks (kind, title, patient_id, assigned_role, hospital_id) values ('check_in', 'A nurse or doctor should read this patient\'s note after the visit', ${k.patient_id}, 'nurse', ${k.hospital_id})`;
     return { warning: null, case_ref: null };
   }
-  const opened = await openCase({ tx, user, text, verdict: verdict("clinical", ["check_in_worse"]), conversationId: null }, "urgent");
+  const opened = await openCase({ tx, user, text, verdict: verdict("clinical", ["check_in_worse"]), conversationId: null, hospitalId: k.hospital_id }, "urgent");
   return { warning: null, case_ref: opened.ref };
 });

@@ -85,6 +85,8 @@ class Chat {
   }
 }
 
+const HOSPITAL = "de400000-0000-4000-8000-000000000001", SECOND = "de400000-0000-4000-8000-000000000002";
+
 // ---------- access control ----------
 const ACCESS: [string | null, string, number][] = [
   [null, "/me", 401], [null, "/patients", 401], [null, "/admin/users", 401], [null, "/escalations", 401],
@@ -311,6 +313,82 @@ test("without doctors the assistant says that booking is not open", async () => 
   }
 });
 
+// ---------- many hospitals ----------
+test("one doctor sits at two hospitals and is found by country, area, hospital, type and name", async () => {
+  const places = (await api(null, "GET", "/public/places")).body;
+  const gulshan = places.areas.find((a: Json) => a.name === "Gulshan"), neuro = (await api(null, "GET", "/public/specialties")).body.find((s: Json) => s.name === "Neurology");
+  const find = async (query: string) => (await api(null, "GET", `/public/doctors?${query}`)).body;
+  const [farid] = await find(`country=BD&specialty=${neuro.id}&q=Farid`);
+  assert.equal(farid.places.length, 2);
+  assert.ok(farid.phone && farid.places.every((p: Json) => p.reception_phone && p.next_available));
+  assert.deepEqual((await find(`area=${gulshan.id}&q=Farid`))[0].places.map((p: Json) => p.hospital_id), [SECOND]);
+  assert.equal((await find(`hospital=${HOSPITAL}&q=Farid`)).length, 0);
+  assert.equal((await find("country=IN")).length, 0);
+  assert.equal((await find("q=Lubna"))[0].phone, null); // the doctor has not agreed to show their own number
+  assert.equal((await api(null, "GET", `/public/doctors/${farid.id}/slots?start=${day(1)}&days=7`)).status, 422); // which hospital?
+});
+
+test("one hospital cannot see another hospital's patients", async () => {
+  const sara = (await me("sara")).patient_id; // a patient of the first hospital only
+  for (const who of ["reception2", "nurse2"]) {
+    assert.equal((await api(who, "GET", `/patients/${sara}`)).status, 403, who);
+    assert.equal((await api(who, "GET", "/patients")).body.length, 0, who);
+    assert.equal((await api(who, "GET", `/messages/${sara}`)).status, 403, who);
+    assert.equal((await api(who, "GET", `/appointments?start=${day(-200)}&end=${day(60)}`)).body.length, 0, who);
+  }
+  const visit = (await api("sara", "GET", "/appointments")).body.find((a: Json) => a.hospital_id === HOSPITAL);
+  assert.equal((await api("reception2", "POST", `/appointments/${visit.id}/status`, { json: { status: "cancelled" } })).status, 404);
+  const [farid] = (await api(null, "GET", "/public/doctors?q=Farid")).body;
+  const slot = async (hospital: string) => (await api(null, "GET", `/public/doctors/${farid.id}/slots?start=${day(1)}&days=14&hospital=${hospital}`)).body[0];
+  // A front desk books at its own hospital, and only for a patient it knows.
+  assert.equal((await api("reception2", "POST", "/appointments", { json: { doctor_id: farid.id, starts_at: await slot(SECOND), patient_id: sara } })).status, 403);
+  assert.equal((await api("sara", "POST", "/appointments", { json: { doctor_id: farid.id, starts_at: await slot(SECOND) } })).status, 422);
+  const booked = await api("sara", "POST", "/appointments", { json: { doctor_id: farid.id, hospital_id: SECOND, starts_at: await slot(SECOND) } });
+  assert.equal(booked.status, 201, booked.text);
+  try {
+    // Now the second hospital knows her, and sees what happened there, not at the first hospital.
+    const record = (await api("nurse2", "GET", `/patients/${sara}`)).body;
+    assert.deepEqual(record.appointments.map((a: Json) => a.id), [booked.body.id]);
+    assert.deepEqual([record.prescriptions, record.documents, record.consultations], [[], [], []]);
+    const doc = (await api("sara", "GET", `/patients/${sara}`)).body.documents[0];
+    assert.equal((await api("nurse2", "GET", `/documents/${doc.id}`)).status, 404);
+  } finally {
+    await db`delete from appointments where id = ${booked.body.id}`;
+  }
+});
+
+test("a manager runs the own hospital only, and nothing is public before an administrator checks it", async () => {
+  assert.equal((await api("reception", "GET", "/manage/hospitals")).status, 403);
+  assert.deepEqual((await api("manager2", "GET", "/manage/hospitals")).body.map((h: Json) => h.id), [SECOND]);
+  assert.equal((await api("manager2", "GET", `/manage/hospitals/${HOSPITAL}/doctors`)).status, 403);
+  const specialty_id = (await api(null, "GET", "/public/specialties")).body[0].id;
+  const fields = { full_name: "Dr. New Person", title: "Test", specialty_id, licence_number: "T-1", licence_country: "BD", fee: 500, schedule: [{ weekday: 0, start_time: "09:00", end_time: "11:00" }] };
+  const made = await api("manager2", "POST", `/manage/hospitals/${SECOND}/doctors`, { json: fields });
+  assert.equal(made.status, 201, made.text);
+  const found = async () => (await api(null, "GET", "/public/doctors?q=New%20Person")).body.length;
+  try {
+    assert.equal(await found(), 0);
+    assert.equal((await api("manager2", "POST", `/admin/doctors/${made.body.id}/licence`, { json: { checked: true } })).status, 403);
+    assert.equal((await api("admin", "POST", `/admin/doctors/${made.body.id}/licence`, { json: { checked: true } })).status, 200);
+    assert.equal(await found(), 1);
+    assert.equal((await api("manager2", "POST", `/manage/hospitals/${SECOND}/doctors`, { json: fields })).status, 409); // same licence
+    // The same hours at another hospital are refused.
+    const two = await api("manager", "PUT", `/manage/hospitals/${HOSPITAL}/doctors/${made.body.id}`, { json: { schedule: fields.schedule } });
+    assert.equal(two.status, 422, two.text);
+    // A renamed hospital leaves the search until it is verified again.
+    const [h] = (await api("manager2", "GET", "/manage/hospitals")).body;
+    const rename = (who: string, name: string) => api(who, "PUT", `/manage/hospitals/${SECOND}`, { json: { name, area_id: h.area_id, address: h.address, phone: h.phone, closed_days: h.closed_days } });
+    assert.equal((await rename("manager2", "Another name")).status, 200);
+    assert.equal(await found(), 0);
+    assert.equal((await rename("admin", h.name)).status, 200);
+    assert.equal((await api("manager2", "POST", `/admin/hospitals/${SECOND}/verify`, { json: { verified: true } })).status, 403);
+    assert.equal((await api("admin", "POST", `/admin/hospitals/${SECOND}/verify`, { json: { verified: true } })).status, 200);
+    assert.equal(await found(), 1);
+  } finally {
+    await db`delete from doctors where full_name = 'Dr. New Person'`;
+  }
+});
+
 test("deleting the demo data removes what was made with it and nothing else", async () => {
   const counts = async () => (await db`select (select count(*) from doctors)::int as doctors, (select count(*) from doctor_schedules)::int as schedules, (select count(*) from services)::int as services,
     (select count(*) from patients)::int as patients, (select count(*) from appointments)::int as visits, (select count(*) from prescriptions)::int as prescriptions, (select count(*) from follow_ups)::int as follow_ups,
@@ -519,8 +597,8 @@ async function atFreeTime<T>(starts: Date, save: (from: Date, to: Date) => Promi
 
 test("the schedule writes form reminders, unread message notices and rating requests once", async () => {
   const pid = (await me("fatima")).patient_id, [{ id: nurse }] = await db`select id from users where email = 'nurse@demo.example.com'`, d = await doctor("Nusrat");
-  const visit = (starts: Date, status: string) => atFreeTime(starts, async (from, to) => (await db`insert into appointments (patient_id, doctor_id, starts_at, ends_at, status, serial_no, created_at)
-    values (${pid}, ${d.id}, ${from}, ${to}, ${status}, 99, now() - interval '9 days') returning id`)[0].id);
+  const visit = (starts: Date, status: string) => atFreeTime(starts, async (from, to) => (await db`insert into appointments (hospital_id, patient_id, doctor_id, starts_at, ends_at, status, serial_no, created_at)
+    values (${HOSPITAL}, ${pid}, ${d.id}, ${from}, ${to}, ${status}, 99, now() - interval '9 days') returning id`)[0].id);
   const soon = await visit(new Date(Date.now() + 30 * 3600_000), "confirmed"), past = await visit(new Date(Date.now() - 4 * 86400_000), "completed");
   const away = await visit(new Date(Date.now() + 20 * 3600_000), "confirmed");
   await db`insert into doctor_time_off (doctor_id, starts_at, ends_at) values (${d.id}, now() + interval '19 hours', now() + interval '22 hours')`;
@@ -564,7 +642,7 @@ test("every message text exists in English and Bangla, and no placeholder is lef
 async function openVisit(patient: string, name = "Hasan"): Promise<{ id: string; patient_id: string; doctor_id: string }> {
   const d = await doctor(name), pid = (await me(patient)).patient_id;
   const starts = new Date(Date.now() - 400 * 86400_000 - Math.floor(Math.random() * 1e9));
-  const [a] = await db`insert into appointments (patient_id, doctor_id, starts_at, ends_at, status, serial_no) values (${pid}, ${d.id}, ${starts}, ${new Date(starts.getTime() + 60_000)}, 'checked_in', 99) returning id`;
+  const [a] = await db`insert into appointments (hospital_id, patient_id, doctor_id, starts_at, ends_at, status, serial_no) values (${HOSPITAL}, ${pid}, ${d.id}, ${starts}, ${new Date(starts.getTime() + 60_000)}, 'checked_in', 99) returning id`;
   assert.equal((await api("dr.hasan", "PUT", `/clinical/visits/${a.id}/notes`, { json: { notes: "Synthetic note" } })).status, 200);
   return { id: a.id, patient_id: pid, doctor_id: d.id };
 }
@@ -627,7 +705,7 @@ test("medicines stay hidden until identity is confirmed", async () => {
 test("the check-in after a visit opens a case when the patient feels worse", async () => {
   const pid = (await me("fatima")).patient_id, d = await doctor("Nusrat");
   const a: string = await atFreeTime(new Date(Date.now() - 24 * 3600_000), async (from, to) =>
-    (await db`insert into appointments (patient_id, doctor_id, starts_at, ends_at, status, serial_no) values (${pid}, ${d.id}, ${from}, ${to}, 'completed', 98) returning id`)[0].id);
+    (await db`insert into appointments (hospital_id, patient_id, doctor_id, starts_at, ends_at, status, serial_no) values (${HOSPITAL}, ${pid}, ${d.id}, ${from}, ${to}, 'completed', 98) returning id`)[0].id);
   try {
     await runJobs();
     if (Number(clock(0).slice(0, 2)) >= 10) assert.equal((await written(`check_in:${a}:%`)).length, 1); // sent from 10 in the morning
@@ -742,37 +820,38 @@ test("a clinician can hand a case back, and then it alerts again", async () => {
 });
 
 test("closed days have no free times and no shifts", async () => {
-  const d = await doctor("Hasan"), full = (await api("admin", "GET", "/admin/doctors")).body.find((x: Json) => x.id === d.id);
-  const { id: _, specialty: _s, ...row } = full, friday = { weekday: 4, start_time: "09:00", end_time: "10:00" };
-  const save = (schedule: Json[]) => api("admin", "PUT", `/admin/doctors/${d.id}`, { json: { ...row, schedule } });
-  const hours = (json: Json, who = "admin") => api(who, "PUT", "/admin/hours", { json });
+  const d = await doctor("Hasan");
+  const [h] = (await api("admin", "GET", "/manage/hospitals")).body.filter((x: Json) => x.id === HOSPITAL);
+  const place = (await api("admin", "GET", `/manage/hospitals/${HOSPITAL}/doctors`)).body.find((x: Json) => x.id === d.id);
+  const save = (schedule: Json[]) => api("admin", "PUT", `/manage/hospitals/${HOSPITAL}/doctors/${d.id}`, { json: { fee: place.fee, reception_phone: place.reception_phone, schedule } });
+  const closed = (closed_days: number[], who = "admin") => api(who, "PUT", `/manage/hospitals/${HOSPITAL}`,
+    { json: { name: h.name, area_id: h.area_id, address: h.address, phone: h.phone, closed_days } });
+  const friday = { weekday: 4, start_time: "09:00", end_time: "10:00" };
   const weekdays = async () => new Set((await api(null, "GET", `/public/doctors/${d.id}/slots?start=${day(1)}&days=21`)).body.map((t: string) => new Date(Date.parse(t) + 6 * 3_600_000).getUTCDay()));
-  assert.equal((await hours({ closed_days: [], open: "09:00", close: "20:00" }, "reception")).status, 403);
-  assert.equal((await hours({ closed_days: [4], open: "20:00", close: "09:00" })).status, 422);
-  assert.equal((await hours({ closed_days: [0, 1, 2, 3, 4, 5, 6], open: "09:00", close: "20:00" })).status, 422);
+  assert.equal((await closed([], "reception")).status, 403);
+  assert.equal((await closed([0, 1, 2, 3, 4, 5, 6])).status, 422);
   try {
-    assert.equal((await hours({ closed_days: [4], open: "09:00", close: "20:00" })).status, 200);
-    assert.equal((await save([...full.schedule, friday])).status, 422);
-    await hours({ closed_days: [], open: "09:00", close: "20:00" });
-    assert.equal((await save([...full.schedule, friday])).status, 200);
+    assert.equal((await closed([4])).status, 200);
+    assert.equal((await save([...place.schedule, friday])).status, 422);
+    await closed([]);
+    assert.equal((await save([...place.schedule, friday])).status, 200);
     assert.ok((await weekdays()).has(5));
-    assert.equal((await hours({ closed_days: [4], open: "09:00", close: "20:00" })).status, 200);
+    assert.equal((await closed([4])).status, 200);
     assert.ok(!(await weekdays()).has(5)); // an old Friday shift is no longer offered
-    assert.deepEqual((await api(null, "GET", "/public/config")).body.hours.closed_days, [4]);
   } finally {
-    await hours({ closed_days: [4], open: "09:00", close: "20:00" });
-    assert.equal((await save(full.schedule)).status, 200);
+    await closed([4]);
+    assert.equal((await save(place.schedule)).status, 200);
   }
 });
 
 test("a doctor edits the own profile and leave, not the fee", async () => {
   const mine = (await api("dr.hasan", "GET", "/clinical/profile")).body;
-  assert.ok(mine.schedule.length);
+  assert.ok(mine.places[0].schedule.length);
   assert.equal((await api("nurse", "GET", "/clinical/profile")).status, 403);
   try {
-    assert.equal((await api("dr.hasan", "PUT", "/clinical/profile", { json: { qualifications: "Test degree", bio: "Test bio", fee_bdt: 1 } })).status, 200);
+    assert.equal((await api("dr.hasan", "PUT", "/clinical/profile", { json: { qualifications: "Test degree", bio: "Test bio", fee: 1 } })).status, 200);
     const now = (await api("dr.hasan", "GET", "/clinical/profile")).body;
-    assert.deepEqual([now.qualifications, now.bio, now.fee_bdt], ["Test degree", "Test bio", mine.fee_bdt]);
+    assert.deepEqual([now.qualifications, now.bio, now.places[0].fee], ["Test degree", "Test bio", mine.places[0].fee]);
   } finally {
     await db`update doctors set qualifications = ${mine.qualifications}, bio = ${mine.bio}, full_name_bn = ${mine.full_name_bn} where id = ${mine.id}`;
   }
@@ -864,7 +943,8 @@ test("a rejected staff sign-up stays a patient, and an administrator can still c
   assert.equal((await api("admin", "POST", `/admin/users/${p.id}/decision`, { json: { approve: false } })).status, 200);
   assert.equal((await as(p, "GET", "/me")).body.access_request.status, "rejected");
   assert.equal((await as(p, "GET", "/patients")).status, 403);
-  assert.equal((await api("admin", "PATCH", `/admin/users/${p.id}`, { json: { role: "nurse" } })).status, 200);
+  assert.equal((await api("admin", "PATCH", `/admin/users/${p.id}`, { json: { role: "nurse" } })).status, 422); // a nurse needs a hospital
+  assert.equal((await api("admin", "PATCH", `/admin/users/${p.id}`, { json: { role: "nurse", hospital_id: HOSPITAL } })).status, 200);
   assert.deepEqual((await as(p, "GET", "/me")).body.access_request, { requested: "staff", status: "approved" });
   assert.equal((await as(p, "GET", "/patients")).status, 200);
 });

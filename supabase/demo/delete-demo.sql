@@ -12,6 +12,8 @@ declare
   rx uuid[] := array(select id from prescriptions where consultation_id = any(consult) or doctor_id = any(doc) or patient_id = any(pat));
   follow uuid[] := array(select id from follow_ups where doctor_id = any(doc) or patient_id = any(pat) or appointment_id = any(visit));
   chat uuid[] := array(select id from conversations where patient_id = any(pat));
+  -- The extra demo hospitals. "Demo hospital" (...001) stays, because real doctors and records may be in it.
+  extra uuid[] := array(select id from hospitals where id::text like 'de400000-%' and id <> 'de400000-0000-4000-8000-000000000001');
 begin
   -- Notifications name the visit or follow-up in the second part of their key.
   delete from outbox_events where split_part(dedupe_key, ':', 2) = any(array(select unnest(visit || follow)::text));
@@ -34,6 +36,14 @@ begin
   update patients set possible_duplicate_of = null where possible_duplicate_of = any(pat);
   delete from patients where id = any(pat);
   delete from doctors where id = any(doc);        -- with their schedules and time off
+  -- What real people left at a demo hospital stays, without the hospital.
+  update escalations set hospital_id = null where hospital_id = any(extra);
+  update messages set hospital_id = 'de400000-0000-4000-8000-000000000001' where hospital_id = any(extra);
+  update tasks set hospital_id = null where hospital_id = any(extra);
+  update documents set hospital_id = null where hospital_id = any(extra);
+  update intake_forms set hospital_id = null where hospital_id = any(extra);
+  delete from appointments where hospital_id = any(extra) and doctor_id = any(doc);
+  delete from hospitals h where h.id = any(extra) and not exists (select 1 from appointments a where a.hospital_id = h.id);
   delete from services where id between 900001 and 900099;
   delete from kb_documents where group_id::text like 'de300000-%'; -- also newer versions of a demo document
 

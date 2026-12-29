@@ -54,10 +54,14 @@ export async function notifyPatient(tx: Tx, patientId: string, event: string, de
   }
 }
 
-export async function notifyStaff(tx: Tx, roles: string[], event: string, dedupe: string, values: Values): Promise<void> {
-  for (const u of await tx`select id, email from users where is_active and role::text = any(${roles})`) {
-    await enqueue(tx, event, "en", "email", u.email, `${dedupe}:${u.id}`, values);
-  }
+/** Staff are told about their own hospital only; with no hospital, everyone with the role. If nobody has it, the administrators. */
+export async function notifyStaff(tx: Tx, roles: string[], event: string, dedupe: string, values: Values, hospitalId: string | null = null): Promise<void> {
+  const find = (wanted: string[]) => tx`select u.id, u.email from users u where u.is_active and u.role::text = any(${wanted}) and (u.role in ('admin', 'auditor') or ${hospitalId}::uuid is null
+    or exists (select 1 from hospital_members m where m.user_id = u.id and m.hospital_id = ${hospitalId}::uuid)
+    or exists (select 1 from doctors d join doctor_hospitals dh on dh.doctor_id = d.id and dh.is_active where d.user_id = u.id and dh.hospital_id = ${hospitalId}::uuid))`;
+  let people = await find(roles);
+  if (!people.length) people = await find(["admin"]);
+  for (const u of people) await enqueue(tx, event, "en", "email", u.email, `${dedupe}:${u.id}`, values);
 }
 
 /** Tells a person about their own account. Not a health message, so it needs no messaging consent. */
@@ -67,19 +71,18 @@ export async function notifyAccount(tx: Tx, userId: string, event: string, dedup
 }
 
 /** Tells the chosen side about a question. Returns false when nobody there has an active account. */
-export async function notifySide(tx: Tx, s: { side: string; doctor_id: string | null }, event: string, dedupe: string): Promise<boolean> {
+export async function notifySide(tx: Tx, s: { side: string; doctor_id: string | null; hospital_id: string | null }, event: string, dedupe: string): Promise<boolean> {
   const people = s.side === "doctor"
     ? await tx`select u.id, u.email from users u join doctors d on d.user_id = u.id where d.id = ${s.doctor_id} and u.is_active and u.role = 'doctor'`
-    : await tx`select id, email from users where is_active and role::text = any(${s.side === "admin" ? ["admin"] : ["nurse", "receptionist"]})`;
+    : s.side === "admin" ? await tx`select id, email from users where is_active and role = 'admin'`
+    : await tx`select u.id, u.email from users u join hospital_members m on m.user_id = u.id where m.hospital_id = ${s.hospital_id}::uuid and u.is_active and u.role in ('nurse', 'receptionist')`;
   for (const u of people) await enqueue(tx, event, "en", "email", u.email, `${dedupe}:${u.id}`, {});
   return people.length > 0;
 }
 
-/** Alerts doctors and nurses about a case, or the administrators while the clinic has no doctor or nurse account. */
-export async function notifyClinicians(tx: Tx, dedupe: string, values: Values): Promise<void> {
-  const anyone = await one(tx`select 1 from users where is_active and role in ('doctor', 'nurse') limit 1`);
-  await notifyStaff(tx, anyone ? ["doctor", "nurse"] : ["admin"], "escalation_alert", dedupe, values);
-}
+/** Alerts the doctors and nurses of the hospital about a case; all of them when there is no hospital. */
+export const notifyClinicians = (tx: Tx, hospitalId: string | null, dedupe: string, values: Values): Promise<void> =>
+  notifyStaff(tx, ["doctor", "nurse"], "escalation_alert", dedupe, values, hospitalId);
 
 /** Sends due events to n8n, together in one call. n8n reports each result to /api/automation/n8n/callback. */
 export async function dispatch(): Promise<number> {
