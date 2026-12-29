@@ -25,10 +25,14 @@ export const Loading = () => { const { t } = useApp(); return <p className="py-6
 export const initials = (n: string) => n.replace(/^Dr\.?\s*/i, "").split(/\s+/).map((w) => [...w.replace(/\./g, "")][0] ?? "").join("").slice(0, 2).toUpperCase() || "?";
 export const Avatar = ({ name, className = "size-11 text-xs" }: { name: string; className?: string }) => <span aria-hidden className={cx("grid shrink-0 place-items-center rounded-full bg-leaf font-bold text-ok", className)}>{initials(name)}</span>;
 
+/** A grey bar that holds the place of a number or list that is still loading. */
+export const Skeleton = ({ className = "h-8 w-12" }: { className?: string }) => <span role="status" aria-label="Loading" className={cx("inline-block animate-pulse rounded-lg bg-line align-middle", className)} />;
+
 /** One number at the top of a dashboard. "main" is the gradient one. */
-export function Stat({ label, value, hint, icon, main, hot }: { label: string; value: ReactNode; hint?: string; icon: IconName; main?: boolean; hot?: boolean }) {
-  return <div className={cx("min-w-0 rounded-2xl p-4 shadow-card", main ? "grad-text text-white" : "border border-line bg-card")}><div className="flex items-center gap-3.5"><span className={cx("grid size-11 shrink-0 place-items-center rounded-full", main ? "bg-white text-[#0f5f57]" : "bg-leaf text-link")}><Icon name={icon} /></span><span className="text-[15px] font-bold">{label}</span></div>
+export function Stat({ label, value, hint, icon, main, hot, href }: { label: string; value: ReactNode; hint?: string; icon: IconName; main?: boolean; hot?: boolean; href?: string }) {
+  const card = <div className={cx("min-w-0 rounded-2xl p-4 shadow-card", main ? "grad-text text-white" : "border border-line bg-card")}><div className="flex items-center gap-3.5"><span className={cx("grid size-11 shrink-0 place-items-center rounded-full", main ? "bg-white text-[#0f5f57]" : "bg-leaf text-link")}><Icon name={icon} /></span><span className="text-[15px] font-bold">{label}</span></div>
     <div className="mt-1.5 flex flex-wrap items-end justify-between gap-2"><span className="text-3xl font-bold">{value}</span>{hint && <span className={cx("text-xs", main ? "text-white" : hot ? "font-bold text-warn" : "text-ok")}>{hint}</span>}</div></div>;
+  return href ? <Link href={href} className="block min-w-0 rounded-2xl hover:brightness-95">{card}</Link> : card;
 }
 /** Numbered circles on a line. The first "done" circles are dark. */
 export function Steps({ items, done, className = "" }: { items: string[]; done: number; className?: string }) {
@@ -64,7 +68,7 @@ export function Table({ head, children }: { head: string[]; children: ReactNode 
   return <div className="-mx-2 overflow-x-auto"><table className="w-full text-left text-sm [&_td]:border-t [&_td]:border-line [&_td]:px-2 [&_td]:py-3 [&_td]:align-top"><thead><tr>{head.map((h, i) => <th key={i} className="px-2 pb-2 text-xs font-bold text-soft">{t(h)}</th>)}</tr></thead><tbody>{children}</tbody></table></div>;
 }
 
-export const STATUS: Record<string, [string, keyof typeof tones]> = { confirmed: ["Upcoming", "info"], checked_in: ["Checked in", "ok"], in_consultation: ["In consultation", "ok"], completed: ["Completed", "info"], cancelled: ["Cancelled", "bad"], no_show: ["No-show", "warn"] };
+export const STATUS: Record<string, [string, keyof typeof tones]> = { confirmed: ["Upcoming", "info"], checked_in: ["Checked in", "ok"], in_consultation: ["In consultation", "ok"], completed: ["Completed", "info"], cancelled: ["Cancelled", "bad"], no_show: ["No-show", "warn"], late: ["Late / Overdue", "warn"] };
 export const Status = ({ s }: { s: string }) => { const { t } = useApp(); return <Pill tone={STATUS[s]?.[1]}>{t(STATUS[s]?.[0] ?? s)}</Pill>; };
 
 const pill = "inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border-[1.5px] border-brand bg-card px-4 text-xs font-bold text-ink hover:bg-mint";
@@ -86,11 +90,12 @@ export function ZonePill() {
 /** The bell and, in the workspace, the Notifications button. Both open the same list. */
 function Notifications({ wide, children }: { wide?: boolean; children: ReactNode }) {
   const { t, lang } = useApp();
-  const { data } = useLoad<Row[]>("/me/notifications", 60000);
+  const { data, reload } = useLoad<Row[]>("/me/notifications", 60000);
   const [open, setOpen] = useState(false);
+  useEffect(() => { window.addEventListener("hms:changed", reload); return () => window.removeEventListener("hms:changed", reload); }, [reload]);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => { const f = (e: Event) => { if (e instanceof KeyboardEvent ? e.key === "Escape" : !box.current?.contains(e.target as Node)) setOpen(false); }; document.addEventListener("mousedown", f); document.addEventListener("keydown", f); return () => { document.removeEventListener("mousedown", f); document.removeEventListener("keydown", f); }; }, []);
-  const count = data?.length ?? 0;
+  const count = data?.reduce((sum, n) => sum + (n.count ?? 1), 0) ?? 0;
   return <div ref={box} className="relative flex flex-wrap items-center gap-2">
     <button type="button" aria-label={count ? `${t("Notifications")}: ${count}` : t("Notifications")} aria-expanded={open} onClick={() => setOpen(!open)} className="relative mr-1 grid size-10 place-items-center rounded-full bg-mint text-link hover:bg-leaf"><Icon name="bell" className="size-6" />{count > 0 && <span aria-hidden className="absolute -right-1.5 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">{count}</span>}</button>
     {children}{wide && <><button type="button" className={cx(pill, "!text-link max-xl:hidden")} aria-expanded={open} onClick={() => setOpen(!open)}>{t("Notifications")}</button><DarkPill /></>}

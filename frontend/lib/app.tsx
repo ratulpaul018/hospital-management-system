@@ -1,6 +1,6 @@
 "use client";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { bn } from "./bn";
 
 export type Role = "patient" | "doctor" | "receptionist" | "nurse" | "admin" | "auditor";
@@ -60,6 +60,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const d = await r.json().catch(() => null);
       throw new ApiError(r.status, typeof d?.detail === "string" ? d.detail : "Something went wrong. Please try again.");
     }
+    // Lets the notification badge refresh as soon as something is saved.
+    if (opt.method && opt.method !== "GET") window.dispatchEvent(new Event("hms:changed"));
     return opt.blob ? r.blob() : r.json();
   }, []);
   const api = useCallback<Ctx["api"]>((path, opt) => call(supabase, path, opt) as never, [supabase, call]);
@@ -118,15 +120,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
 /** "20:00" -> "8:00 PM", the clinic's own clock. */
 export const clock = (time: string, lang: "en" | "bn") => new Intl.DateTimeFormat(lang === "bn" ? "bn-BD" : "en-GB", { timeZone: "UTC", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(`1970-01-01T${time.slice(0, 5)}:00Z`));
 
-/** Loads data and reloads on demand. */
+/** Loads data and reloads on demand. Data from an earlier path is never shown for a new one. */
 export function useLoad<T = Row>(path: string | null, every = 0) {
   const { api, ready } = useApp();
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState("");
+  const [got, setGot] = useState<{ path: string; data: T | null; error: string } | null>(null);
+  const current = useRef(path);
+  current.current = path;
   const load = useCallback(async () => {
     if (!path || !ready) return;
-    try { setData(await api<T>(path)); setError(""); } catch (e) { setError((e as Error).message); }
+    try { const data = await api<T>(path); if (current.current === path) setGot({ path, data, error: "" }); }
+    catch (e) { if (current.current === path) setGot((old) => ({ path, data: old?.path === path ? old.data : null, error: (e as Error).message })); }
   }, [path, api, ready]);
   useEffect(() => { load(); if (every) { const i = setInterval(load, every); return () => clearInterval(i); } }, [load, every]);
-  return { data, error, reload: load };
+  const mine = got && got.path === path ? got : null;
+  return { data: mine?.data ?? null, error: mine?.error ?? "", reload: load };
 }

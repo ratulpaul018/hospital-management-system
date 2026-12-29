@@ -4,7 +4,7 @@ import { z } from "zod";
 import { audit } from "../audit.ts";
 import { ownPatient, patientAccess } from "../auth.ts";
 import { dec, decBytes, decJson, encBytes, encJson } from "../crypto.ts";
-import { one } from "../db.ts";
+import { one, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { bytesValue, documentBytes, fileType, readFile, readForm } from "../files.ts";
 import { endpoint, parse } from "../http.ts";
@@ -14,9 +14,23 @@ import { whenText } from "../scheduling.ts";
 
 export const patients = new Hono();
 
+/** The last 10 digits, so "+880 1712-345678" and "01712345678" count as the same number. */
+export const phoneKey = (phone: string) => phone.replace(/\D/g, "").slice(-10);
+
+/** Records that look like the same person: same mobile number, or same name and date of birth. */
+export const twins = (tx: Tx, p: { id?: string | null; full_name: string; date_of_birth: string | null; phone: string | null }) =>
+  tx`select id, full_name, phone, date_of_birth from patients
+    where id is distinct from ${p.id ?? null}::uuid and (
+      (${phoneKey(p.phone ?? "")} <> '' and right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 10) = ${phoneKey(p.phone ?? "")})
+      or (lower(btrim(full_name)) = lower(btrim(${p.full_name})) and date_of_birth = ${p.date_of_birth}::date))
+    order by created_at limit 5`;
+
 endpoint(patients, "GET", "/patients", { access: ["doctor", "nurse", "receptionist", "admin"] }, ({ tx, user, c }) => {
   const like = `%${(c.req.query("q") ?? "").trim()}%`;
   return tx`select p.id, p.full_name, p.date_of_birth, p.sex, p.phone, p.identity_verified_at, p.possible_duplicate_of,
+      exists (select 1 from patients o where o.id <> p.id and (
+        (coalesce(p.phone, '') <> '' and right(regexp_replace(coalesce(o.phone, ''), '[^0-9]', '', 'g'), 10) = right(regexp_replace(p.phone, '[^0-9]', '', 'g'), 10))
+        or (lower(btrim(o.full_name)) = lower(btrim(p.full_name)) and o.date_of_birth = p.date_of_birth))) as duplicate,
       (select max(starts_at) from appointments a where a.patient_id = p.id and a.status = 'completed') as last_visit
     from patients p where (p.full_name ilike ${like} or p.phone like ${like})
       ${user.role === "doctor" ? tx`and exists (select 1 from appointments a where a.patient_id = p.id and a.doctor_id = ${user.doctor_id})` : tx``}
@@ -25,15 +39,18 @@ endpoint(patients, "GET", "/patients", { access: ["doctor", "nurse", "receptioni
 
 const NewPatient = z.object({
   full_name: z.string().min(2).max(120), date_of_birth: z.iso.date(), sex: z.enum(["female", "male", "other"]),
-  phone: z.string().regex(/^\+?[0-9]{8,15}$/, "Enter a valid mobile number"), email: z.string().max(200).default(""), messaging: z.boolean().default(false),
+  phone: z.string().regex(/^\+?[0-9]{8,15}$/, "Enter a valid mobile number"), email: z.string().max(200).default(""), messaging: z.boolean().default(false), privacy: z.literal(true), allow_duplicate: z.boolean().default(false),
 });
-endpoint(patients, "POST", "/patients", { access: ["receptionist", "nurse", "admin"], body: NewPatient, status: 201 }, async ({ tx, user, body: b }) => {
-  const twin = await one(tx`select id from patients where phone = ${b.phone} or (lower(full_name) = lower(${b.full_name}) and date_of_birth = ${b.date_of_birth}) limit 1`);
+endpoint(patients, "POST", "/patients", { access: ["receptionist", "nurse", "admin"], body: NewPatient, status: 201 }, async ({ tx, user, body: b, c }) => {
+  // One registration per phone number at a time, so a double click cannot create two records.
+  await tx`select pg_advisory_xact_lock(hashtextextended(${`patient:${phoneKey(b.phone)}`}, 0))`;
+  const found = await twins(tx, b);
+  if (found.length && !b.allow_duplicate) return c.json({ duplicates: found }, 200); // nothing is saved
   const p = await one(tx`insert into patients (full_name, date_of_birth, sex, phone, email, possible_duplicate_of)
-    values (${b.full_name}, ${b.date_of_birth}, ${b.sex}, ${b.phone}, ${b.email || null}, ${twin?.id ?? null}) returning id`);
-  await tx`insert into consents (patient_id, kind, granted, policy_version) values (${p.id}, 'messaging', ${b.messaging}, 'front_desk')`;
-  await audit(tx, user, "patient.created", "patient", p.id);
-  return { id: p.id, possible_duplicate: !!twin };
+    values (${b.full_name.trim()}, ${b.date_of_birth}, ${b.sex}, ${b.phone}, ${b.email || null}, ${found[0]?.id ?? null}) returning id`);
+  await tx`insert into consents (patient_id, kind, granted, policy_version) values (${p.id}, 'privacy', true, 'front_desk'), (${p.id}, 'messaging', ${b.messaging}, 'front_desk')`;
+  await audit(tx, user, "patient.created", "patient", p.id, { duplicate_override: !!found.length });
+  return { id: p.id, possible_duplicate: !!found.length };
 });
 
 endpoint(patients, "POST", "/patients/:id/verify-identity", { access: ["receptionist", "nurse"] }, async ({ tx, user, id }) => {
@@ -49,6 +66,7 @@ endpoint(patients, "GET", "/patients/:id", { access: "signed-in" }, async ({ tx,
   const mayReadClinical = await patientAccess(tx, user, id, true).then(() => true, (ex) => { if (ex instanceof ApiError) return false; throw ex; });
   const basic = {
     patient, clinical_access: mayReadClinical,
+    duplicate_id: user.role === "patient" ? null : (await twins(tx, patient))[0]?.id ?? patient.possible_duplicate_of,
     appointments: await tx`select a.id, a.starts_at, a.status, a.visit_type, a.mode, d.full_name as doctor
       from appointments a join doctors d on d.id = a.doctor_id where a.patient_id = ${patient.id} order by a.starts_at desc limit 50`,
   };

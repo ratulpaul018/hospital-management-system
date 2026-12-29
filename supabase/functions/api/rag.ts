@@ -72,6 +72,8 @@ export async function indexDocument(tx: Tx, documentId: string, title: string, c
 export type Source = { document_id: string; title: string; version: number; source: string };
 export type Passage = { text: string; score: number; source: Source };
 
+const sameText = (t: string) => t.slice(t.indexOf("\n") + 1).replace(/\s+/g, " ").trim().toLowerCase();
+
 export async function retrieve(tx: Tx, query: string, role: string, top = 4): Promise<Passage[]> {
   const words = searchWords(query);
   const columns = tx`c.id, c.content, d.id as document_id, d.title, d.version, d.source_name`;
@@ -94,7 +96,9 @@ export async function retrieve(tx: Tx, query: string, role: string, top = 4): Pr
   return [...found.values()].map(({ row, score, cosine }) => ({ row, score, cosine, cover: coverage(words, row.content) }))
     .filter((x) => x.cover >= MIN_COVERAGE || x.cosine >= MIN_COSINE)
     .map((x) => ({ text: x.row.content, score: x.score + x.cover / 20, source: { document_id: x.row.document_id, title: x.row.title, version: x.row.version, source: x.row.source_name } }))
-    .sort((a, b) => b.score - a.score).slice(0, top);
+    .sort((a, b) => b.score - a.score)
+    // The same section under two documents or versions is shown once.
+    .filter((x, i, all) => all.findIndex((y) => sameText(y.text) === sameText(x.text)) === i).slice(0, top);
 }
 
 const SCHEMA = {
