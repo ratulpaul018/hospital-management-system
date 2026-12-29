@@ -20,4 +20,4 @@ Bangla now covers the overview, escalations, messages, knowledge, users, audit l
 - Administrators see only the last four digits of phone numbers in the patient list.
 - The assistant's red-flag rules are unchanged.
 
-**Tested on a local copy with demo data:** 76 end-to-end tests, 126 safety tests, and the main steps in a browser for the patient, doctor, front desk, nurse and administrator accounts, including phone width for the doctor and administrator.
+**Tested on a local copy with demo data:** 76 end-to-end tests, 126 safety tests, and the main steps in a browser for the doctor and administrator accounts, also at phone width. For the patient, front desk and nurse accounts the main pages were opened and loaded without errors, but not every button was clicked.
