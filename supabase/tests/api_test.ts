@@ -554,7 +554,7 @@ test("without a doctor or nurse, the administrators get the emergency alert", as
 });
 
 test("every message text exists in English and Bangla, and no placeholder is left in what is sent", async () => {
-  const missing = await db`select event_type from notification_templates where event_type not in ('staff_task', 'escalation_alert', 'question_waiting', 'question_late') group by 1 having count(*) <> 2`;
+  const missing = await db`select event_type from notification_templates where event_type not in ('staff_task', 'escalation_alert', 'question_waiting', 'question_late', 'access_requested') group by 1 having count(*) <> 2`;
   assert.equal(missing.length, 0);
   assert.equal((await db`select 1 from outbox_events where subject ~ '[{][a-z]+[}]' or body ~ '[{][a-z]+[}]'`).length, 0);
 });
@@ -823,4 +823,73 @@ test("asking when a doctor sits gives hours, and Banglish is answered in Bangla"
   assert.match(one.text, /Hasan: .*\d\d:\d\d-\d\d:\d\d/);
   assert.match((await (await Chat.open()).say("amar buke betha, shash nite parchi na")).text, /৯৯৯|999/);
   assert.match((await (await Chat.open()).say("fee koto taka?")).text, /[ঀ-৿]/);
+});
+
+// ---------- version 6: sign-ups that wait for approval ----------
+const signUp = async (metadata: Json): Promise<{ id: string; headers: Record<string, string>; email: string }> => {
+  const email = `${crypto.randomUUID()}@demo.example.com`, password = crypto.randomUUID(), post = { "Content-Type": "application/json", apikey: PUBLISHABLE_KEY };
+  const r = await fetch(`${LOCAL}/auth/v1/signup`, { method: "POST", headers: post, body: JSON.stringify({ email, password, data: metadata }) });
+  assert.equal(r.status, 200, await r.text());
+  await db`update auth.users set email_confirmed_at = now() where email = ${email}`; // stands for opening the emailed link
+  const { access_token, user } = await (await fetch(`${LOCAL}/auth/v1/token?grant_type=password`, { method: "POST", headers: post, body: JSON.stringify({ email, password }) })).json();
+  return { id: user.id, email, headers: { Authorization: `Bearer ${access_token}` } };
+};
+const as = (who: { headers: Record<string, string> }, method: string, path: string, json?: unknown) => api(null, method, path, { json, headers: who.headers });
+
+test("a doctor sign-up has no doctor access until an administrator approves it", async () => {
+  const p = await signUp({ full_name: "New Doctor", requested_role: "doctor" });
+  let account = (await as(p, "GET", "/me")).body;
+  assert.equal(account.role, "patient");
+  assert.deepEqual(account.access_request, { requested: "doctor", status: "pending" });
+  for (const path of ["/patients", "/escalations", "/clinical/follow-ups", "/admin/users"]) assert.equal((await as(p, "GET", path)).status, 403, path);
+  assert.equal((await as(p, "POST", `/admin/users/${p.id}/decision`, { approve: true, role: "doctor" })).status, 403);
+  assert.ok((await api("admin", "GET", "/me/notifications")).body.some((n: Json) => n.key.startsWith("access:")));
+  assert.equal((await api("admin", "GET", "/admin/users")).body.find((u: Json) => u.id === p.id).request_status, "pending");
+  assert.equal((await db`select 1 from outbox_events where dedupe_key like ${`access:${p.id}:%`}`).length, 1);
+  await assert.rejects(db`update users set role = 'doctor' where id = ${p.id}`, /not been approved/);
+
+  assert.equal((await api("admin", "POST", `/admin/users/${p.id}/decision`, { json: { approve: true, role: "admin" } })).status, 422);
+  assert.equal((await api("reception", "POST", `/admin/users/${p.id}/decision`, { json: { approve: true, role: "doctor" } })).status, 403);
+  assert.equal((await api("admin", "POST", `/admin/users/${p.id}/decision`, { json: { approve: true, role: "doctor" } })).status, 200);
+  assert.equal((await api("admin", "POST", `/admin/users/${p.id}/decision`, { json: { approve: false } })).status, 409);
+  account = (await as(p, "GET", "/me")).body;
+  assert.equal(account.role, "doctor");
+  assert.equal((await as(p, "GET", "/escalations")).status, 200);
+  assert.equal((await db`select 1 from outbox_events where dedupe_key = ${`access-decided:${p.id}`} and event_type = 'access_approved'`).length, 1);
+});
+
+test("a rejected staff sign-up stays a patient, and an administrator can still change that later", async () => {
+  const p = await signUp({ full_name: "New Staff", requested_role: "staff" });
+  await as(p, "GET", "/me");
+  assert.equal((await api("admin", "POST", `/admin/users/${p.id}/decision`, { json: { approve: false } })).status, 200);
+  assert.equal((await as(p, "GET", "/me")).body.access_request.status, "rejected");
+  assert.equal((await as(p, "GET", "/patients")).status, 403);
+  assert.equal((await api("admin", "PATCH", `/admin/users/${p.id}`, { json: { role: "nurse" } })).status, 200);
+  assert.deepEqual((await as(p, "GET", "/me")).body.access_request, { requested: "staff", status: "approved" });
+  assert.equal((await as(p, "GET", "/patients")).status, 200);
+});
+
+test("a patient sign-up gets in at once, and asking to be admin gives nothing", async () => {
+  for (const metadata of [{ full_name: "New Patient" }, { full_name: "Sneaky", requested_role: "admin", role: "admin" }]) {
+    const p = await signUp(metadata), account = (await as(p, "GET", "/me")).body;
+    assert.equal(account.role, "patient");
+    assert.equal(account.access_request, null);
+    assert.equal((await as(p, "GET", "/admin/users")).status, 403);
+  }
+});
+
+test("nobody outside the fixed list can become an administrator, and the listed ones keep their role", async () => {
+  const nurse = (await me("nurse")).id;
+  assert.equal((await api("admin", "PATCH", `/admin/users/${nurse}`, { json: { role: "admin" } })).status, 422);
+  assert.equal((await api("admin", "POST", "/admin/users", { json: { email: "new.admin@demo.example.com", full_name: "New Admin", role: "admin" } })).status, 422);
+  await assert.rejects(db`update users set role = 'admin' where id = ${nurse}`, /list of administrators/);
+  await assert.rejects(db`select private.set_role('nurse@demo.example.com', 'admin')`, /list of administrators/);
+  await assert.rejects(db`update users set email = 'other@demo.example.com' where email = 'admin@demo.example.com'`, /list of administrators/);
+  const p = await signUp({}); // a second listed administrator, whose role the first one tries to take away
+  await as(p, "GET", "/me");
+  await db`insert into private.admin_emails values (${p.email})`;
+  await db`select private.set_role(${p.email}, 'admin')`;
+  assert.equal((await api("admin", "PATCH", `/admin/users/${p.id}`, { json: { role: "patient" } })).status, 409);
+  await db`select private.set_role(${p.email}, 'patient')`;
+  await db`delete from private.admin_emails where email = ${p.email}`;
 });

@@ -87,6 +87,7 @@ const ids: Record<string, string> = {};
 for (const [key, name] of [...STAFF, ...PATIENTS]) ids[key] = await authUser(`${key}@demo.example.com`, name);
 
 await transaction(async (tx) => {
+  await tx`insert into private.admin_emails values ('admin@demo.example.com') on conflict do nothing`;
   for (const [key, name, role] of [...STAFF, ...PATIENTS.map(([k, n]) => [k, n, "patient"])]) {
     await tx`insert into users (id, email, full_name, role) values (${ids[key]}, ${`${key}@demo.example.com`}, ${name}, ${role})`;
   }

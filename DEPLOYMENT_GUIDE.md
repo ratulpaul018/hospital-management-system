@@ -31,8 +31,8 @@ In Supabase open **SQL Editor**, paste the file and press **Run**:
 
 | Your project | Run |
 |---|---|
-| Version 1 already uses it | `supabase/migrations/0003_supabase_backend.sql`, then `0004_automatic_messages.sql`, then `0005_patient_care.sql`, `0006_qa_fixes.sql` and `0007_version5.sql` |
-| New and empty | `0001_schema.sql`, then `0002_reference_data.sql`, then `0003_supabase_backend.sql`, then `0004_automatic_messages.sql`, then `0005_patient_care.sql`, `0006_qa_fixes.sql` and `0007_version5.sql` |
+| Version 1 already uses it | `supabase/migrations/0003_supabase_backend.sql`, then `0004_automatic_messages.sql`, then `0005_patient_care.sql`, `0006_qa_fixes.sql`, `0007_version5.sql` and `0008_access_requests.sql` |
+| New and empty | `0001_schema.sql`, then `0002_reference_data.sql`, then `0003_supabase_backend.sql`, then `0004_automatic_messages.sql`, then `0005_patient_care.sql`, `0006_qa_fixes.sql`, `0007_version5.sql` and `0008_access_requests.sql` |
 
 Existing data is not changed.
 
@@ -106,14 +106,15 @@ Open `https://YOUR-REF.supabase.co/functions/v1/api/public/health`. It must show
 ### Step 8. First set-up of a new clinic
 
 1. On the website choose **Create an account**, confirm the email and sign in once.
-2. Make that account the administrator, in the SQL Editor:
+2. Put that email on the list of administrators and give it the role, in the SQL Editor. Only emails on this list can ever be administrators:
 
    ```sql
+   insert into private.admin_emails values ('you@yourdomain.com');
    select private.set_role('you@yourdomain.com', 'admin');
    ```
 
 3. Sign out and in again. In **Clinic setup** enter the clinic details, services, prices, doctors and weekly schedules. Until then the website shows no doctors or services.
-4. In **Users** invite the staff. After a doctor has accepted, link the account to the doctor in **Clinic setup**.
+4. In **Users** invite the staff, or let them sign up as **Doctor** or **Staff** and approve them there. After a doctor has accepted, link the account to the doctor in **Clinic setup**.
 5. In **Knowledge** add your opening hours, policies and FAQs. The author cannot approve their own document, and staff-only clinical documents need a doctor.
 6. Ask all staff to turn on two-step sign-in under **Settings**. Then set `STAFF_MFA_REQUIRED=true` in `supabase/.env.production` and run the `secrets set` command again. It is off until you do this.
 
@@ -134,6 +135,8 @@ Notifications wait in the queue. Anything that has waited more than a day is mar
 **Moving a live version 2 site to version 3:** run `supabase/migrations/0004_automatic_messages.sql` and then `0005_patient_care.sql` in the SQL Editor, then `npm run deploy -- YOUR-REF`. Do this before the new website goes live, and connect n8n last.
 
 **Moving a live version 4 site to version 5:** run `supabase/migrations/0006_qa_fixes.sql` (skip it if it was already run) and then `0007_version5.sql`, then `npm run deploy -- YOUR-REF`, and only then publish the website.
+
+**Moving a live version 5 site to version 6:** first run `select email from public.users where role = 'admin';` and check that it lists exactly the people who should be administrators, because the update fixes that list. Then run `supabase/migrations/0008_access_requests.sql`, then `npm run deploy -- YOUR-REF`, and only then publish the website.
 
 ---
 

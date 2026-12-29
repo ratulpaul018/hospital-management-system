@@ -160,6 +160,7 @@ endpoint(me, "GET", "/me/notifications", { access: "signed-in" }, async ({ tx, u
   if (user.role !== "auditor" && (n = await count(tx`select count(*) as n, max(id) as last from messages where from_patient and read_at is null
       and ${user.role === "doctor" ? tx`side = 'doctor' and doctor_id = ${user.doctor_id}` : tx`side = ${user.role === "admin" ? "admin" : "staff"}`}`))) add(`messages:${n}:${last}`, `${n} unread message(s)`, `${n}টি অপঠিত বার্তা`, "/app/messages", false, n);
   if (user.role === "admin") {
+    if ((n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from access_requests where status = 'pending'`))) add(`access:${n}:${last}`, `${n} sign-up(s) waiting for approval`, `${n}টি সাইন-আপ অনুমোদনের অপেক্ষায়`, "/app/users", true, n);
     if ((n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from outbox_events where status = 'dead'`))) add(`dead:${n}:${last}`, `${n} notification(s) could not be delivered`, `${n}টি নোটিফিকেশন পাঠানো যায়নি`, "/app/automation", true, n);
     if ((n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from kb_documents where status = 'pending'`))) add(`approvals:${n}:${last}`, `${n} document(s) waiting for approval`, `${n}টি ডকুমেন্ট অনুমোদনের অপেক্ষায়`, "/app/knowledge", false, n);
   }

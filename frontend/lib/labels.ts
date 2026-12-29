@@ -19,7 +19,7 @@ export const ACTION: Record<string, string> = {
   "intake.submitted": "Intake form sent", "intake.reviewed": "Intake form reviewed", "knowledge.submitted": "Document added", "knowledge.approved": "Document approved", "knowledge.archived": "Document archived", "knowledge.reindexed": "Search index rebuilt",
   "medicine.reminder_changed": "Medicine reminder changed", "message.sent": "Message sent", "message.closed": "Message marked as answered", "notification.retried": "Notification retried", "patient.created": "Patient registered",
   "prescription.drafted": "Prescription draft saved", "prescription.signed": "Prescription signed", "prescription.voided": "Prescription voided", "profile.saved": "Patient profile saved", "record.viewed": "Patient record opened",
-  "report.exported": "Appointments report downloaded", "service.saved": "Service saved", "task.created": "Task created", "task.done": "Task done", "user.changed": "User changed", "user.invited": "User invited", "visit.opened": "Visit opened",
+  "report.exported": "Appointments report downloaded", "service.saved": "Service saved", "task.created": "Task created", "task.done": "Task done", "user.changed": "User changed", "user.invited": "User invited", "user.access_approved": "Sign-up approved", "user.access_rejected": "Sign-up rejected", "visit.opened": "Visit opened",
   "ai.enabled": "AI assistant turned on", "ai.disabled": "AI assistant turned off",
 };
 export const actionText = (a: string) => ACTION[a] ?? (a.charAt(0).toUpperCase() + a.slice(1)).replace(/[._]/g, " ");

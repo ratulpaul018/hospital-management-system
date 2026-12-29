@@ -38,6 +38,8 @@ This follows the project sketch: Supabase Postgres holds the data, n8n is the de
 | Admin | Users, clinic setup, automation, audit log, AI switch. No clinical data |
 | Auditor | Audit log, automation and knowledge, read only |
 
+**Getting a role:** anyone can sign up as a patient, a doctor or staff. Patients get in at once. A doctor or staff sign-up stays a patient account, and sees only a waiting page, until an administrator approves it in **Users**. Administrators are a fixed list in the database (`private.admin_emails`): nobody can sign up as one, and nobody can be made one in the website. The database refuses both shortcuts itself.
+
 ## 4. Main workflows
 
 **Booking:** choose doctor, choose a free time, confirm. The database itself refuses two visits for one doctor at the same time.
