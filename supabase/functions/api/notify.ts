@@ -60,6 +60,12 @@ export async function notifyStaff(tx: Tx, roles: string[], event: string, dedupe
   }
 }
 
+/** Tells a person about their own account. Not a health message, so it needs no messaging consent. */
+export async function notifyAccount(tx: Tx, userId: string, event: string, dedupe: string): Promise<void> {
+  const u = await one(tx`select email, full_name, language from users where id = ${userId}`);
+  if (u) await enqueue(tx, event, u.language, "email", u.email, dedupe, { name: u.full_name });
+}
+
 /** Tells the chosen side about a question. Returns false when nobody there has an active account. */
 export async function notifySide(tx: Tx, s: { side: string; doctor_id: string | null }, event: string, dedupe: string): Promise<boolean> {
   const people = s.side === "doctor"

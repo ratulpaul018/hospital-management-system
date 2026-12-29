@@ -8,6 +8,7 @@ import { one, type Row, setting, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { endpoint, parse } from "../http.ts";
 import { provider } from "../llm.ts";
+import { notifyAccount } from "../notify.ts";
 import { addTimeOff, clinicHours, whenText } from "../scheduling.ts";
 
 export const admin = new Hono();
@@ -15,8 +16,10 @@ const ADMIN = ["admin" as const];
 
 // ---------- users ----------
 endpoint(admin, "GET", "/admin/users", { access: ADMIN }, ({ tx }) =>
-  tx`select u.id, u.email, u.full_name, u.role, u.is_active, u.created_at, d.id as doctor_id, d.full_name as doctor_profile, l.last_sign_in_at
-    from users u left join doctors d on d.user_id = u.id left join auth.users l on l.id = u.id order by (u.role = 'patient'), u.role, u.email limit 1000`);
+  tx`select u.id, u.email, u.full_name, u.role, u.is_active, u.created_at, d.id as doctor_id, d.full_name as doctor_profile, l.last_sign_in_at,
+      r.requested, r.status as request_status, r.created_at as requested_at
+    from users u left join doctors d on d.user_id = u.id left join auth.users l on l.id = u.id
+      left join access_requests r on r.user_id = u.id order by (r.status = 'pending') is true desc, (u.role = 'patient'), u.role, u.email limit 1000`);
 
 /** Supabase Auth creates the login and emails the invitation. This is the only place that uses the secret key. */
 async function inviteLogin(email: string, fullName: string): Promise<string> {
@@ -30,7 +33,9 @@ async function inviteLogin(email: string, fullName: string): Promise<string> {
   return body.id;
 }
 
-const Invite = z.object({ email: z.email(), full_name: z.string().min(2).max(120), role: z.enum(["doctor", "receptionist", "nurse", "admin", "auditor"]) });
+/** Every role an administrator can hand out. Admin is missing on purpose: private.admin_emails decides that. */
+const StaffRole = z.enum(["doctor", "receptionist", "nurse", "auditor"]);
+const Invite = z.object({ email: z.email(), full_name: z.string().min(2).max(120), role: StaffRole });
 endpoint(admin, "POST", "/admin/users", { access: ADMIN, body: Invite, status: 201 }, async ({ tx, user, body: b }) => {
   if (await one(tx`select 1 from users where lower(email) = lower(${b.email})`)) throw new ApiError(409, "This email already has an account. Change its role in the list instead.");
   const id = await inviteLogin(b.email, b.full_name);
@@ -40,11 +45,26 @@ endpoint(admin, "POST", "/admin/users", { access: ADMIN, body: Invite, status: 2
   return { id };
 });
 
-const UserPatch = z.object({ role: z.enum(["patient", "doctor", "receptionist", "nurse", "admin", "auditor"]).optional(), is_active: z.boolean().optional() });
+const Decision = z.discriminatedUnion("approve", [z.object({ approve: z.literal(true), role: StaffRole }), z.object({ approve: z.literal(false) })]);
+endpoint(admin, "POST", "/admin/users/:id/decision", { access: ADMIN, body: Decision }, async ({ tx, user, id, body: b }) => {
+  const r = await one(tx`update access_requests set status = ${b.approve ? "approved" : "rejected"}, decided_at = now(), decided_by = ${user.id}
+    where user_id::text = ${id} and status = 'pending' returning requested`);
+  if (!r) throw new ApiError(409, "This request has already been decided.");
+  if (b.approve) await tx`update users set role = ${b.role} where id::text = ${id}`;
+  await audit(tx, user, b.approve ? "user.access_approved" : "user.access_rejected", "user", id, { requested: r.requested, ...(b.approve && { role: b.role }) });
+  await notifyAccount(tx, id, b.approve ? "access_approved" : "access_rejected", `access-decided:${id}`);
+  return { ok: true };
+});
+
+const UserPatch = z.object({ role: z.enum(["patient", ...StaffRole.options]).optional(), is_active: z.boolean().optional() });
 endpoint(admin, "PATCH", "/admin/users/:id", { access: ADMIN, body: UserPatch }, async ({ tx, user, id, body: b }) => {
   if (id === user.id) throw new ApiError(409, "You cannot change your own role or disable yourself.");
-  const r = await tx`update users set role = coalesce(${b.role ?? null}::user_role, role), is_active = coalesce(${b.is_active ?? null}::boolean, is_active) where id::text = ${id}`;
-  if (!r.count) throw new ApiError(404, "User not found");
+  const old = await one(tx`select role from users where id::text = ${id} for update`);
+  if (!old) throw new ApiError(404, "User not found");
+  if (b.role && old.role === "admin") throw new ApiError(409, "The administrators are fixed. Their role cannot be changed here.");
+  // Giving a role by hand also settles a waiting or rejected sign-up request.
+  if (b.role && b.role !== "patient") await tx`update access_requests set status = 'approved', decided_at = now(), decided_by = ${user.id} where user_id::text = ${id} and status <> 'approved'`;
+  await tx`update users set role = coalesce(${b.role ?? null}::user_role, role), is_active = coalesce(${b.is_active ?? null}::boolean, is_active) where id::text = ${id}`;
   await audit(tx, user, "user.changed", "user", id, b);
   return { ok: true };
 });

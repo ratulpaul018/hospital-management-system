@@ -5,6 +5,7 @@ import { bn } from "./bn";
 
 export type Role = "patient" | "doctor" | "receptionist" | "nurse" | "admin" | "auditor";
 export type Me = { id: string; email: string; full_name: string; role: Role; patient_id: string | null; doctor_id: string | null; identity_verified: boolean;
+  access_request: null | { requested: "staff" | "doctor"; status: "pending" | "approved" | "rejected" };
   profile: null | Record<string, string | null>; consents: null | Record<string, boolean> };
 export type Config = { timezone: string; clinic: { name: string; phone: string; address: string; emergency_number: string }; hours?: { closed_days: number[]; open: string; close: string }; ai_enabled: boolean; ai_provider: string; demo: boolean; video_enabled?: boolean };
 // Both are public by design. Supabase's secret key must never be in the website.

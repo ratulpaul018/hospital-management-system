@@ -21,7 +21,7 @@ export function Sidebar() {
   const { t, me, supabase, config, api } = useApp();
   const path = usePathname(), router = useRouter(); const [open, setOpen] = useState(false);
   // Inside the workspace the menu waits for the account, so a signed-in person never sees the visitor menu flash by.
-  const links = me ? NAV[me.role] : path.startsWith("/app") ? [] : NAV.visitor;
+  const links = me?.access_request?.status === "pending" ? NAV.patient.slice(0, 1) : me ? NAV[me.role] : path.startsWith("/app") ? [] : NAV.visitor;
   const active = (h: string) => h === "/" || h === "/app" ? path === h : path.startsWith(h) || (h === "/app/appointments" && path === "/app/book");
   const signOut = async () => {
     sessionStorage.removeItem("chat"); sessionStorage.setItem("signed-out", "1"); // the next sign-in opens the overview, not this page

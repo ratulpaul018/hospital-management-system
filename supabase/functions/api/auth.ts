@@ -5,10 +5,13 @@ import { config } from "./config.ts";
 import { one, transaction, type Tx, sql } from "./db.ts";
 import { ApiError } from "./errors.ts";
 import type { Role } from "./http.ts";
+import { notifyStaff } from "./notify.ts";
 
 export type User = {
   id: string; email: string; full_name: string; role: Role; language: "en" | "bn"; ip: string;
   patient_id: string | null; doctor_id: string | null; identity_verified: boolean;
+  /** Asked for when signing up. It gives no rights: only the role does. */
+  access_request: { requested: "staff" | "doctor"; status: "pending" | "approved" | "rejected" } | null;
 };
 
 const EXPIRED = "Your session has expired. Please sign in again.";
@@ -34,8 +37,10 @@ async function verify(token: string): Promise<JWTPayload> {
 }
 
 const account = (id: string) => one(sql`
-  select u.*, p.id as patient_id, d.id as doctor_id, p.identity_verified_at is not null as verified
-  from users u left join patients p on p.user_id = u.id left join doctors d on d.user_id = u.id where u.id = ${id}`);
+  select u.*, p.id as patient_id, d.id as doctor_id, p.identity_verified_at is not null as verified,
+    case when r.user_id is not null then jsonb_build_object('requested', r.requested, 'status', r.status) end as access_request
+  from users u left join patients p on p.user_id = u.id left join doctors d on d.user_id = u.id
+    left join access_requests r on r.user_id = u.id where u.id = ${id}`);
 
 export async function userFrom(header: string | undefined, ip: string): Promise<User | null> {
   if (!header?.startsWith("Bearer ")) return null;
@@ -44,15 +49,24 @@ export async function userFrom(header: string | undefined, ip: string): Promise<
   let row = await account(id);
   const toUser = (): User => ({
     id: row.id, email: row.email, full_name: row.full_name, role: row.role, language: row.language, ip,
-    patient_id: row.patient_id, doctor_id: row.doctor_id, identity_verified: row.verified,
+    patient_id: row.patient_id, doctor_id: row.doctor_id, identity_verified: row.verified, access_request: row.access_request,
   });
-  if (!row) { // first sign-in: every new account starts as a patient
+  if (!row) { // first sign-in: every new account starts as a patient, whatever it asked for
     const meta = (claims.user_metadata ?? {}) as Record<string, unknown>;
-    const created = await transaction((tx) => one(tx`insert into users (id, email, full_name)
-      values (${id}, ${String(claims.email ?? "")}, ${String(meta.full_name ?? "").slice(0, 120)}) on conflict do nothing returning id`));
+    // The person can edit user_metadata, so it only ever opens a request that an administrator decides.
+    const wanted = meta.requested_role === "doctor" || meta.requested_role === "staff" ? meta.requested_role : null;
+    const created = await transaction(async (tx) => {
+      const made = await one(tx`insert into users (id, email, full_name)
+        values (${id}, ${String(claims.email ?? "")}, ${String(meta.full_name ?? "").slice(0, 120)}) on conflict do nothing returning id`);
+      if (made && wanted) {
+        await tx`insert into access_requests (user_id, requested) values (${id}, ${wanted})`;
+        await notifyStaff(tx, ["admin"], "access_requested", `access:${id}`, { kind: wanted });
+      }
+      return made;
+    });
     row = await account(id);
     if (!row) throw new ApiError(403, "This email already belongs to another account. Contact the clinic.");
-    if (created) await transaction((tx) => audit(tx, toUser(), "account.created", "user", id));
+    if (created) await transaction((tx) => audit(tx, toUser(), "account.created", "user", id, wanted ? { requested: wanted } : {}));
   }
   if (!row.is_active) throw new ApiError(403, "This account is disabled.");
   if (config.staffMfaRequired && row.role !== "patient" && claims.aal !== "aal2") throw new ApiError(403, "MFA_REQUIRED");

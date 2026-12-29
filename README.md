@@ -1,6 +1,6 @@
 # HealthCare AI: clinic website, dashboards, AI assistant and automation
 
-Version 5. **Supabase** runs the whole backend, **Vercel** runs the website, and **n8n** sends the notifications.
+Version 6. **Supabase** runs the whole backend, **Vercel** runs the website, and **n8n** sends the notifications.
 Start with **[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)**. The design is explained in [docs/BLUEPRINT.md](docs/BLUEPRINT.md).
 
 | Folder or file | What it is |
