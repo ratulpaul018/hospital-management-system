@@ -37,8 +37,10 @@ app.onError((ex, c) => {
   const code = String((ex as { code?: string }).code ?? "");
   if (code.startsWith("22") || code === "23503") return c.json({ detail: "One of the values is not valid." }, 422);
   // Database messages can contain patient data, so only the kind of error is logged.
-  console.error(c.req.method, routePath(c), ex.name, code || (ex.stack ?? "").split("\n").slice(1, 4).join(" "));
-  return c.json({ detail: "Something went wrong. Please try again." }, 500);
+  // The same short reference is shown to the person, so that a report can be matched with this line in the logs.
+  const ref = crypto.randomUUID().slice(0, 8);
+  console.error(ref, c.req.method, routePath(c), ex.name, code || (ex.stack ?? "").split("\n").slice(1, 4).join(" "));
+  return c.json({ detail: "Something went wrong. Please try again.", ref }, 500);
 });
 app.notFound((c) => c.json({ detail: "Not found" }, 404));
 
