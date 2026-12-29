@@ -30,6 +30,3 @@ export function ageOf(birth?: string | null): number | null {
   const now = new Date(), b = new Date(`${birth}T00:00:00Z`);
   return now.getUTCFullYear() - b.getUTCFullYear() - (now.getUTCMonth() * 31 + now.getUTCDate() < b.getUTCMonth() * 31 + b.getUTCDate() ? 1 : 0);
 }
-/** 0 = Monday ... 6 = Sunday, for a day such as "2026-12-25". */
-export const weekdayOf = (day: string) => (new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7;
-export const isClosed = (config: Row, day: string) => !!config?.hours?.closed_days?.includes(weekdayOf(day));

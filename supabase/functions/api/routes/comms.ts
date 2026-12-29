@@ -13,44 +13,55 @@ import { provider } from "../llm.ts";
 import { consent, notifyClinicians, notifySide, sameSecret } from "../notify.ts";
 import { check } from "../safety.ts";
 import { whenText } from "../scheduling.ts";
+import { atHospital, caseScope, chatScope, myHospital, patientHospital } from "../scope.ts";
 
 export const comms = new Hono();
 const Text = z.object({ text: z.string().min(1).max(2000) });
 
 // ---------- secure messages ----------
 /** A patient has one thread with each side: the front desk and nurses, one doctor, or the administrators. Nobody else can open it. */
-type Side = { side: "staff" | "doctor" | "admin"; doctor_id: string | null };
-const Choice = z.object({ side: z.enum(["staff", "doctor", "admin"]).default("staff"), doctor_id: z.uuid().nullish() });
+type Side = { side: "staff" | "doctor" | "admin"; doctor_id: string | null; hospital_id: string | null };
+/** "staff" is the front desk and nurses of one hospital, so it also says which hospital. */
+const Choice = z.object({ side: z.enum(["staff", "doctor", "admin"]).default("staff"), doctor_id: z.uuid().nullish(), hospital_id: z.uuid().nullish() });
 
 async function thread(tx: Tx, user: User, patientId: string, choice: unknown): Promise<Side> {
   if (user.role === "auditor") throw new ApiError(403, "Your role does not allow this action.");
   await patientAccess(tx, user, patientId, false);
-  if (user.role === "doctor") return { side: "doctor", doctor_id: user.doctor_id };
-  if (user.role !== "patient") return { side: user.role === "admin" ? "admin" : "staff", doctor_id: null };
-  const { side, doctor_id } = await parse(Choice, choice);
-  if (side !== "doctor") return { side, doctor_id: null };
+  if (user.role === "doctor") return { side: "doctor", doctor_id: user.doctor_id, hospital_id: null };
+  if (user.role === "admin") return { side: "admin", doctor_id: null, hospital_id: null };
+  if (user.role !== "patient") return { side: "staff", doctor_id: null, hospital_id: myHospital(user) };
+  const { side, doctor_id, hospital_id } = await parse(Choice, choice);
+  if (side === "admin") return { side, doctor_id: null, hospital_id: null };
+  if (side === "staff") { // a patient writes to a hospital they go to
+    const hospital = hospital_id ?? await patientHospital(tx, patientId);
+    if (!hospital || !await one(tx`select 1 from patients p where p.id::text = ${patientId} and ${atHospital(tx, tx`p.id`, hospital)}`)) {
+      throw new ApiError(403, "You can ask a hospital after you have booked with it.");
+    }
+    return { side, doctor_id: null, hospital_id: hospital };
+  }
   if (!doctor_id || !await one(tx`select 1 from appointments where patient_id::text = ${patientId} and doctor_id = ${doctor_id} limit 1`)) throw new ApiError(403, "You can ask a doctor after you have booked with them.");
-  return { side, doctor_id };
+  return { side, doctor_id, hospital_id: null };
 }
-const inThread = (tx: Tx, patientId: string, s: Side) => tx`m.patient_id::text = ${patientId} and m.side = ${s.side} and m.doctor_id is not distinct from ${s.doctor_id}::uuid`;
+const inThread = (tx: Tx, patientId: string, s: Side) => tx`m.patient_id::text = ${patientId} and m.side = ${s.side} and m.doctor_id is not distinct from ${s.doctor_id}::uuid and m.hospital_id is not distinct from ${s.hospital_id}::uuid`;
 
 endpoint(comms, "GET", "/messages", { access: ["doctor", "nurse", "receptionist", "admin"] }, ({ tx, user }) =>
   tx`select p.id as patient_id, p.full_name, p.phone, max(m.created_at) as last_at, count(*) filter (where m.from_patient and m.read_at is null) as unread,
       count(*) filter (where m.from_patient and m.answered_at is null) as waiting
     from messages m join patients p on p.id = m.patient_id
-    where ${user.role === "doctor" ? tx`m.side = 'doctor' and m.doctor_id = ${user.doctor_id}` : tx`m.side = ${user.role === "admin" ? "admin" : "staff"}`}
+    where ${user.role === "doctor" ? tx`m.side = 'doctor' and m.doctor_id = ${user.doctor_id}` : user.role === "admin" ? tx`m.side = 'admin'` : tx`m.side = 'staff' and m.hospital_id = ${user.hospital_id}::uuid`}
     group by p.id order by last_at desc limit 100`);
 
 /** The people this patient can ask. A side without an active account cannot answer, so it is marked as not available. */
 endpoint(comms, "GET", "/me/contacts", { access: ["patient"] }, async ({ tx, user }) => {
   if (!user.patient_id) return [];
   return await tx`select c.*, coalesce(x.unread, 0) as unread, x.last_at from (
-      select 'doctor' as side, d.id as doctor_id, d.full_name as name, (u.is_active and u.role = 'doctor') is true as available, 0 as place
+      select 'doctor' as side, d.id as doctor_id, null::uuid as hospital_id, d.full_name as name, (u.is_active and u.role = 'doctor') is true as available, 0 as place
         from doctors d left join users u on u.id = d.user_id where exists (select 1 from appointments a where a.doctor_id = d.id and a.patient_id = ${user.patient_id})
-      union all select 'staff', null, null, exists (select 1 from users where is_active and role in ('nurse', 'receptionist')), 1
-      union all select 'admin', null, null, exists (select 1 from users where is_active and role = 'admin'), 2) c
+      union all select 'staff', null, h.id, h.name, exists (select 1 from users u join hospital_members m on m.user_id = u.id where m.hospital_id = h.id and u.is_active and u.role in ('nurse', 'receptionist')), 1
+        from hospitals h where ${atHospital(tx, user.patient_id, tx`h.id` as never)}
+      union all select 'admin', null, null, null, exists (select 1 from users where is_active and role = 'admin'), 2) c
     left join lateral (select count(*) filter (where not m.from_patient and m.read_at is null) as unread, max(m.created_at) as last_at from messages m
-      where m.patient_id = ${user.patient_id} and m.side = c.side and m.doctor_id is not distinct from c.doctor_id) x on true
+      where m.patient_id = ${user.patient_id} and m.side = c.side and m.doctor_id is not distinct from c.doctor_id and m.hospital_id is not distinct from c.hospital_id) x on true
     where c.available or x.last_at is not null order by c.place, c.name`;
 });
 
@@ -65,13 +76,13 @@ endpoint(comms, "GET", "/messages/:id", { access: "signed-in" }, async ({ tx, us
 endpoint(comms, "POST", "/messages/:id", { access: "signed-in", body: Text.extend(Choice.shape), status: 201, limit: ({ user }) => rateLimit("msg", user!.id, 30, 60) }, async ({ tx, user, id, body }) => {
   const s = await thread(tx, user, id, body), asking = user.role === "patient";
   if (!await one(tx`select 1 from patients where id::text = ${id}`)) throw new ApiError(404, "Patient not found");
-  const m = await one(tx`insert into messages (patient_id, sender_id, from_patient, body_enc, side, doctor_id)
-    values (${id}, ${user.id}, ${asking}, ${await enc(body.text)}, ${s.side}, ${s.doctor_id}) returning id`);
+  const m = await one(tx`insert into messages (patient_id, sender_id, from_patient, body_enc, side, doctor_id, hospital_id)
+    values (${id}, ${user.id}, ${asking}, ${await enc(body.text)}, ${s.side}, ${s.doctor_id}, ${s.hospital_id}) returning id`);
   let warning: string | null = null;
   if (asking) {
     const v = check(body.text);
     if (v.level === "emergency") { // the same red-flag rules watch every channel, whoever the question is for
-      const opened = await openCase({ tx, user, text: body.text, verdict: v, conversationId: null }, "emergency");
+      const opened = await openCase({ tx, user, text: body.text, verdict: v, conversationId: null, hospitalId: s.hospital_id }, "emergency");
       warning = say(user.language, "emergency", { n: await emergencyNumber(tx), ref: opened.ref });
     }
     const { first } = await one(tx`select min(m.id) as first from messages m where ${inThread(tx, id, s)} and m.from_patient and m.answered_at is null`);
@@ -158,15 +169,15 @@ const CHAT_STAFF = ["receptionist" as const, "nurse" as const, "doctor" as const
 async function staffChat(tx: Tx, user: User, id: string): Promise<Row> {
   const c = await one(tx`select c.id, c.handled_by, c.language, c.patient_id, p.full_name, p.phone,
     exists (select 1 from escalations e where e.conversation_id = c.id) as has_case
-    from conversations c left join patients p on p.id = c.patient_id where c.id::text = ${id}`);
+    from conversations c left join patients p on p.id = c.patient_id where c.id::text = ${id} and ${chatScope(tx, user)}`);
   if (!c) throw new ApiError(404, "Conversation not found");
   if (c.handled_by !== "human" && (user.role === "receptionist" || !c.has_case)) throw new ApiError(403, "You do not have access to this conversation.");
   return c;
 }
 
-endpoint(comms, "GET", "/conversations", { access: CHAT_STAFF }, ({ tx }) =>
+endpoint(comms, "GET", "/conversations", { access: CHAT_STAFF }, ({ tx, user }) =>
   tx`select c.id, c.updated_at, c.language, c.patient_id, p.full_name, p.phone from conversations c left join patients p on p.id = c.patient_id
-    where c.handled_by = 'human' and c.updated_at > now() - interval '7 days' order by c.updated_at desc limit 50`);
+    where c.handled_by = 'human' and c.updated_at > now() - interval '7 days' and ${chatScope(tx, user)} order by c.updated_at desc limit 50`);
 
 endpoint(comms, "GET", "/conversations/:id", { access: CHAT_STAFF }, async ({ tx, user, id }) => {
   const c = await staffChat(tx, user, id);
@@ -194,33 +205,34 @@ endpoint(comms, "POST", "/conversations/:id/close", { access: CHAT_STAFF }, asyn
 });
 
 // ---------- escalations and tasks ----------
-endpoint(comms, "GET", "/escalations", { access: ["doctor", "nurse"] }, async ({ tx, user, c }) => {
+const CLINICIANS = ["doctor" as const, "nurse" as const];
+endpoint(comms, "GET", "/escalations", { access: CLINICIANS }, async ({ tx, user, c }) => {
   const { status } = await parse(z.object({ status: z.enum(["active", "resolved"]).default("active") }), c.req.query());
   const list = await tx`select e.*, e.acknowledged_by = ${user.id} as mine, p.full_name as patient, p.phone, a.full_name as acknowledged_name from escalations e
     left join patients p on p.id = e.patient_id left join users a on a.id = e.acknowledged_by
-    where (e.status = 'resolved') = ${status === "resolved"} order by (e.status = 'open') desc, (e.urgency = 'emergency') desc, e.created_at limit 100`;
+    where (e.status = 'resolved') = ${status === "resolved"} and ${caseScope(tx, user)} order by (e.status = 'open') desc, (e.urgency = 'emergency') desc, e.created_at limit 100`;
   return await Promise.all(list.map(async ({ summary_enc, resolution_enc, ...e }) => ({ ...e, messages: (await decJson(summary_enc)).messages, resolution: await dec(resolution_enc) })));
 });
 
-endpoint(comms, "POST", "/escalations/:id/acknowledge", { access: ["doctor", "nurse"] }, async ({ tx, user, id }) => {
-  const r = await tx`update escalations set status = 'acknowledged', acknowledged_by = ${user.id}, acknowledged_at = now() where id::text = ${id} and status = 'open'`;
+endpoint(comms, "POST", "/escalations/:id/acknowledge", { access: CLINICIANS }, async ({ tx, user, id }) => {
+  const r = await tx`update escalations e set status = 'acknowledged', acknowledged_by = ${user.id}, acknowledged_at = now() where id::text = ${id} and status = 'open' and ${caseScope(tx, user)}`;
   if (!r.count) throw new ApiError(409, "Someone has already taken this case.");
   await audit(tx, user, "escalation.acknowledged", "escalation", id);
   return { ok: true };
 });
 
 /** Gives a case back, so that another clinician can take it. The response time starts again and everyone is alerted again. */
-endpoint(comms, "POST", "/escalations/:id/release", { access: ["doctor", "nurse"] }, async ({ tx, user, id }) => {
+endpoint(comms, "POST", "/escalations/:id/release", { access: CLINICIANS }, async ({ tx, user, id }) => {
   const e = await one(tx`update escalations set status = 'open', acknowledged_by = null, acknowledged_at = null, level = 1,
       sla_due_at = now() + case urgency when 'emergency' then interval '5 minutes' else interval '30 minutes' end
-    where id::text = ${id} and status = 'acknowledged' and acknowledged_by = ${user.id} returning id, ref, urgency, sla_due_at`);
+    where id::text = ${id} and status = 'acknowledged' and acknowledged_by = ${user.id} returning id, ref, urgency, sla_due_at, hospital_id`);
   if (!e) throw new ApiError(409, "Only the person who took this case can hand it back.");
-  await notifyClinicians(tx, `esc:${e.id}:released:${e.sla_due_at.getTime()}`, { ref: e.ref, urgency: e.urgency, when: whenText(e.sla_due_at) });
+  await notifyClinicians(tx, e.hospital_id, `esc:${e.id}:released:${e.sla_due_at.getTime()}`, { ref: e.ref, urgency: e.urgency, when: whenText(e.sla_due_at) });
   await audit(tx, user, "escalation.released", "escalation", id);
   return { ok: true };
 });
 
-endpoint(comms, "POST", "/escalations/:id/resolve", { access: ["doctor", "nurse"], body: Text }, async ({ tx, user, id, body }) => {
+endpoint(comms, "POST", "/escalations/:id/resolve", { access: CLINICIANS, body: Text }, async ({ tx, user, id, body }) => {
   const r = await tx`update escalations set status = 'resolved', resolved_by = ${user.id}, resolved_at = now(), resolution_enc = ${await enc(body.text)}
     where id::text = ${id} and status = 'acknowledged'`;
   if (!r.count) throw new ApiError(409, "Acknowledge the case before resolving it.");
@@ -228,12 +240,12 @@ endpoint(comms, "POST", "/escalations/:id/resolve", { access: ["doctor", "nurse"
   return { ok: true };
 });
 
-endpoint(comms, "GET", "/tasks", { access: ["receptionist", "admin", "nurse"] }, ({ tx }) =>
+endpoint(comms, "GET", "/tasks", { access: ["receptionist", "admin", "nurse"] }, ({ tx, user }) =>
   tx`select t.id, t.kind, t.title, t.created_at, t.patient_id, t.conversation_id, p.full_name as patient from tasks t
-    left join patients p on p.id = t.patient_id where t.status = 'open' order by t.created_at limit 100`);
+    left join patients p on p.id = t.patient_id where t.status = 'open' ${user.role === "admin" ? tx`` : tx`and (t.hospital_id is null or t.hospital_id = ${user.hospital_id}::uuid)`} order by t.created_at limit 100`);
 
 endpoint(comms, "POST", "/tasks/:id/done", { access: ["receptionist", "admin", "nurse"] }, async ({ tx, user, id }) => {
-  await tx`update tasks set status = 'done', done_by = ${user.id} where id::text = ${id}`;
+  await tx`update tasks set status = 'done', done_by = ${user.id} where id::text = ${id} ${user.role === "admin" ? tx`` : tx`and (hospital_id is null or hospital_id = ${user.hospital_id}::uuid)`}`;
   await audit(tx, user, "task.done", "task", id);
   return { ok: true };
 });

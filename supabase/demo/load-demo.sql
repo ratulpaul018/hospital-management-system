@@ -14,9 +14,9 @@ begin
   end if;
 
   -- ---------- doctors: Saturday to Thursday, 9:00-13:00 and 14:00-17:00 ----------
-  insert into doctors (id, full_name, title, specialty_id, qualifications, bio, fee_bdt)
+  insert into doctors (id, full_name, title, specialty_id, qualifications, bio, fee_bdt, licence_number, licence_country, licence_checked_at)
   select ('de300000-0000-4000-8000-0000000001' || x.n)::uuid, x.name || ' (Demo)', x.title, s.id, x.qualifications,
-         'Made-up profile for testing. This is not a real doctor.', x.fee
+         'Made-up profile for testing. This is not a real doctor.', x.fee, 'DEMO-' || x.n, 'BD', now()
   from (values
     ('01', 'Dr. Ayesha Rahman', 'Dermatologist',     'Dermatology',      'MBBS, DDV (demo)',             1200),
     ('02', 'Dr. Tanvir Hasan',  'General Physician', 'General medicine', 'MBBS, FCPS (Medicine) (demo)',  800),
@@ -25,8 +25,11 @@ begin
     ('05', 'Dr. Imran Kabir',   'Pediatrician',      'Pediatrics',       'MBBS, DCH (demo)',              900)
   ) x(n, name, title, specialty, qualifications, fee) join specialties s on s.name = x.specialty;
 
-  insert into doctor_schedules (doctor_id, weekday, start_time, end_time)
-  select d.id, w, t.a::time, t.b::time
+  insert into doctor_hospitals (doctor_id, hospital_id, fee)
+  select d.id, 'de400000-0000-4000-8000-000000000001', d.fee_bdt from doctors d where d.id::text like 'de300000-%';
+
+  insert into doctor_schedules (doctor_id, hospital_id, weekday, start_time, end_time)
+  select d.id, 'de400000-0000-4000-8000-000000000001', w, t.a::time, t.b::time
   from doctors d, unnest(array[0, 1, 2, 3, 5, 6]) w, (values ('09:00', '13:00'), ('14:00', '17:00')) t(a, b)
   where d.id::text like 'de300000-%';
 
@@ -111,8 +114,8 @@ When a doctor takes leave, add time off in Clinic setup first, then call every p
     ('de300000-0000-4000-8000-000000000304', 'Rafi Hasan (Demo)', '2001-01-15', 'male');
 
   -- One visit every second day for five months back, and one on each of the next open days. Closed on Friday.
-  insert into appointments (patient_id, doctor_id, starts_at, ends_at, visit_type, status, serial_no, source, created_at)
-  select ('de300000-0000-4000-8000-00000000030' || 1 + abs(n) % 4)::uuid, ('de300000-0000-4000-8000-00000000010' || 1 + abs(n) % 5)::uuid,
+  insert into appointments (hospital_id, patient_id, doctor_id, starts_at, ends_at, visit_type, status, serial_no, source, created_at)
+  select 'de400000-0000-4000-8000-000000000001', ('de300000-0000-4000-8000-00000000030' || 1 + abs(n) % 4)::uuid, ('de300000-0000-4000-8000-00000000010' || 1 + abs(n) % 5)::uuid,
          starts_at, starts_at + interval '20 minutes', (array['Consultation', 'Consultation', 'Follow-up'])[1 + abs(n) % 3],
          (case when n > 0 then 'confirmed' when n % 22 = 0 then 'no_show' else 'completed' end)::appt_status, 1, 'front_desk',
          least(now(), starts_at - interval '2 days')

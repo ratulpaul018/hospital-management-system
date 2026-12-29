@@ -1,12 +1,13 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { ownPatient, type User } from "../auth.ts";
+import { ownPatient, patientAccess, type User } from "../auth.ts";
 import { config } from "../config.ts";
 import { decJson } from "../crypto.ts";
 import { one, type Row, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { endpoint, parse } from "../http.ts";
-import { addDays, book, clinicDay, reschedule, restore, setStatus, undoStatus } from "../scheduling.ts";
+import { myHospital } from "../scope.ts";
+import { addDays, book, clinicDay, reschedule, restore, setStatus, undoStatus, zoneOf } from "../scheduling.ts";
 
 export const appointments = new Hono();
 
@@ -14,7 +15,8 @@ const Instant = z.iso.datetime({ offset: true }).transform((s) => new Date(s));
 
 async function owned(tx: Tx, user: User, id: string): Promise<Row> {
   const a = await one(tx`select * from appointments where id::text = ${id}`);
-  if (!a || user.role === "auditor" || (user.role === "patient" && a.patient_id !== user.patient_id) || (user.role === "doctor" && a.doctor_id !== user.doctor_id)) {
+  if (!a || user.role === "auditor" || (user.role === "patient" && a.patient_id !== user.patient_id) || (user.role === "doctor" && a.doctor_id !== user.doctor_id)
+    || ((user.role === "receptionist" || user.role === "nurse") && a.hospital_id !== user.hospital_id)) {
     throw new ApiError(404, "Appointment not found");
   }
   return a;
@@ -24,14 +26,17 @@ const Range = z.object({ start: z.iso.date().optional(), end: z.iso.date().optio
 endpoint(appointments, "GET", "/appointments", { access: ["patient", "doctor", "receptionist", "nurse", "admin"] }, async ({ tx, user, c }) => {
   const list = tx`select a.id, a.patient_id, a.doctor_id, a.starts_at, a.ends_at, a.visit_type, a.status, a.serial_no, a.source, a.mode, a.cancel_reason, a.created_at,
     p.full_name as patient, p.phone, p.identity_verified_at is not null as verified, d.full_name as doctor, s.name as specialty, s.name_bn as specialty_bn,
+    a.hospital_id, h.name as hospital, h.timezone,
     exists (select 1 from reviews r where r.appointment_id = a.id) as reviewed,
     ${user.role === "patient" || user.role === "doctor" ? tx`(select v.link from video_calls v where v.appointment_id = a.id and v.starts_at = a.starts_at)` : tx`null`} as call_link
-    from appointments a join patients p on p.id = a.patient_id join doctors d on d.id = a.doctor_id join specialties s on s.id = d.specialty_id`;
+    from appointments a join patients p on p.id = a.patient_id join doctors d on d.id = a.doctor_id join specialties s on s.id = d.specialty_id join hospitals h on h.id = a.hospital_id`;
   if (user.role === "patient") return user.patient_id ? await tx`${list} where a.patient_id = ${user.patient_id} order by a.starts_at desc limit 200` : [];
   const { start = clinicDay(), end } = await parse(Range, c.req.query());
-  const zone = config.timezone, after = addDays(end ?? start, 1);
+  const staff = user.role === "receptionist" || user.role === "nurse";
+  const zone = staff && user.hospital_id ? await zoneOf(tx, user.hospital_id) : config.timezone, after = addDays(end ?? start, 1);
   const day = await tx`${list} where a.starts_at >= ${start}::date::timestamp at time zone ${zone} and a.starts_at < ${after}::date::timestamp at time zone ${zone}
-    ${user.role === "doctor" ? tx`and a.doctor_id = ${user.doctor_id}` : tx``} order by a.starts_at limit 1000`;
+    ${user.role === "doctor" ? tx`and a.doctor_id = ${user.doctor_id}` : tx``}
+    ${staff ? tx`and a.hospital_id = ${user.hospital_id}::uuid` : tx``} order by a.starts_at limit 1000`;
   if (user.role !== "doctor" || !day.length) return day;
   // The doctor also sees why the patient is coming, from the intake form sent for that visit.
   const forms = await tx`select distinct on (appointment_id) appointment_id, answers_enc from intake_forms where appointment_id = any(${day.map((a) => a.id)}) order by appointment_id, created_at desc`;
@@ -39,11 +44,15 @@ endpoint(appointments, "GET", "/appointments", { access: ["patient", "doctor", "
   return day.map((a) => ({ ...a, reason: reasons.get(a.id) ?? null }));
 });
 
-const Booking = z.object({ doctor_id: z.string(), starts_at: Instant, visit_type: z.enum(["Consultation", "Follow-up", "Review"]).default("Consultation"), mode: z.enum(["clinic", "phone", "video"]).default("clinic"), patient_id: z.string().nullish() });
+const Booking = z.object({ doctor_id: z.string(), hospital_id: z.uuid().nullish(), starts_at: Instant, visit_type: z.enum(["Consultation", "Follow-up", "Review"]).default("Consultation"), mode: z.enum(["clinic", "phone", "video"]).default("clinic"), patient_id: z.string().nullish() });
 endpoint(appointments, "POST", "/appointments", { access: ["patient", "receptionist", "nurse", "admin"], body: Booking, status: 201 }, async ({ tx, user, body: b }) => {
-  if (user.role === "patient") return await book(tx, user, ownPatient(user), b.doctor_id, b.starts_at, b.visit_type, "web", b.mode);
+  const visit = { doctorId: b.doctor_id, startsAt: b.starts_at, visitType: b.visit_type, mode: b.mode };
+  if (user.role === "patient") return await book(tx, user, { ...visit, patientId: ownPatient(user), hospitalId: b.hospital_id });
+  // Front desk and nurses book at their own hospital, for a patient that hospital knows.
+  const hospitalId = user.role === "admin" ? b.hospital_id : myHospital(user);
   if (!b.patient_id || !await one(tx`select 1 from patients where id::text = ${b.patient_id}`)) throw new ApiError(422, "Choose a patient.");
-  return await book(tx, user, b.patient_id, b.doctor_id, b.starts_at, b.visit_type, "front_desk", b.mode);
+  await patientAccess(tx, user, b.patient_id, false);
+  return await book(tx, user, { ...visit, patientId: b.patient_id, hospitalId, source: "front_desk" });
 });
 
 endpoint(appointments, "POST", "/appointments/:id/reschedule", { access: "signed-in", body: z.object({ starts_at: Instant }) }, async ({ tx, user, id, body }) =>

@@ -13,7 +13,7 @@ function Profile() {
   const [f, setF] = useState(init); const [err, setErr] = useState(""); const [ok, setOk] = useState(false); const [busy, setBusy] = useState(false);
   const txt = (k: keyof typeof f) => ({ value: f[k] as string, onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => { setOk(false); setF({ ...f, [k]: e.target.value }); } });
   const chk = (k: keyof typeof f) => ({ checked: f[k] as boolean, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setOk(false); setF({ ...f, [k]: e.target.checked }); } });
-  const phoneErr = f.phone && !isMobile(f.phone) ? t("Enter an 11-digit mobile number starting with 01.") : "";
+  const phoneErr = f.phone && !isMobile(f.phone) ? t("Enter a mobile number: 01XXXXXXXXX, or + and the country code.") : "";
   const contactErr = isContact(f.emergency_contact) ? "" : t("Emergency contact needs one 11-digit mobile number starting with 01.");
   const changed = !p.full_name || JSON.stringify(f) !== JSON.stringify(init());
   const blocked = !f.full_name.trim() || !f.date_of_birth || !f.sex || !f.phone ? "Fill in all fields marked with *." : phoneErr || contactErr ? "Correct the fields marked in red." : !f.privacy ? "The required consent must be ticked to save." : !changed ? "There are no changes to save." : "";

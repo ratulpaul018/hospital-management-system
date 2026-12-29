@@ -4,12 +4,15 @@ import { z } from "zod";
 import { audit } from "../audit.ts";
 import type { User } from "../auth.ts";
 import { config } from "../config.ts";
+import { decBytes } from "../crypto.ts";
 import { one, type Row, setting, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { endpoint, parse } from "../http.ts";
 import { provider } from "../llm.ts";
 import { notifyAccount } from "../notify.ts";
-import { addTimeOff, clinicHours, whenText } from "../scheduling.ts";
+import { addTimeOff, whenText } from "../scheduling.ts";
+import { myHospital } from "../scope.ts";
+import { Profile, saveProfile } from "./hospitals.ts";
 
 export const admin = new Hono();
 const ADMIN = ["admin" as const];
@@ -17,9 +20,11 @@ const ADMIN = ["admin" as const];
 // ---------- users ----------
 endpoint(admin, "GET", "/admin/users", { access: ADMIN }, ({ tx }) =>
   tx`select u.id, u.email, u.full_name, u.role, u.is_active, u.created_at, d.id as doctor_id, d.full_name as doctor_profile, l.last_sign_in_at,
-      r.requested, r.status as request_status, r.created_at as requested_at
+      r.requested, r.status as request_status, r.created_at as requested_at, m.hospital_id, h.name as hospital, coalesce(m.is_manager, false) as is_manager,
+      r.licence_number, r.licence_country, r.proof_name, sp.name as requested_specialty
     from users u left join doctors d on d.user_id = u.id left join auth.users l on l.id = u.id
-      left join access_requests r on r.user_id = u.id order by (r.status = 'pending') is true desc, (u.role = 'patient'), u.role, u.email limit 1000`);
+      left join hospital_members m on m.user_id = u.id left join hospitals h on h.id = m.hospital_id
+      left join access_requests r on r.user_id = u.id left join specialties sp on sp.id = r.specialty_id order by (r.status = 'pending') is true desc, (u.role = 'patient'), u.role, u.email limit 1000`);
 
 /** Supabase Auth creates the login and emails the invitation. This is the only place that uses the secret key. */
 async function inviteLogin(email: string, fullName: string): Promise<string> {
@@ -35,28 +40,63 @@ async function inviteLogin(email: string, fullName: string): Promise<string> {
 
 /** Every role an administrator can hand out. Admin is missing on purpose: private.admin_emails decides that. */
 const StaffRole = z.enum(["doctor", "receptionist", "nurse", "auditor"]);
-const Invite = z.object({ email: z.email(), full_name: z.string().min(2).max(120), role: StaffRole });
+const isDesk = (role: string) => role === "receptionist" || role === "nurse";
+/** Front desk and nurses work for one hospital. Every other role has no hospital of its own. */
+async function setHospital(tx: Tx, userId: string, role: string, hospitalId: string | null | undefined, manager: boolean | undefined): Promise<void> {
+  if (!isDesk(role)) {
+    await tx`delete from hospital_members where user_id::text = ${userId}`;
+    return;
+  }
+  const old = await one(tx`select hospital_id, is_manager from hospital_members where user_id::text = ${userId}`);
+  const hospital = hospitalId ?? old?.hospital_id;
+  if (!hospital || !await one(tx`select 1 from hospitals where id::text = ${hospital}`)) throw new ApiError(422, "Choose the hospital this person works for.");
+  await tx`insert into hospital_members (user_id, hospital_id, is_manager) values (${userId}, ${hospital}, ${manager ?? old?.is_manager ?? false})
+    on conflict (user_id) do update set hospital_id = excluded.hospital_id, is_manager = excluded.is_manager`;
+}
+const Where = { hospital_id: z.uuid().nullish(), is_manager: z.boolean().optional() };
+
+const Invite = z.object({ email: z.email(), full_name: z.string().min(2).max(120), role: StaffRole, ...Where });
 endpoint(admin, "POST", "/admin/users", { access: ADMIN, body: Invite, status: 201 }, async ({ tx, user, body: b }) => {
   if (await one(tx`select 1 from users where lower(email) = lower(${b.email})`)) throw new ApiError(409, "This email already has an account. Change its role in the list instead.");
+  if (isDesk(b.role) && !await one(tx`select 1 from hospitals where id::text = ${b.hospital_id ?? ""}`)) throw new ApiError(422, "Choose the hospital this person works for.");
   const id = await inviteLogin(b.email, b.full_name);
   await tx`insert into users (id, email, full_name, role) values (${id}, ${b.email.toLowerCase()}, ${b.full_name}, ${b.role})
     on conflict (id) do update set role = excluded.role, full_name = excluded.full_name`;
+  await setHospital(tx, id, b.role, b.hospital_id, b.is_manager);
   await audit(tx, user, "user.invited", "user", id, { role: b.role });
   return { id };
 });
 
-const Decision = z.discriminatedUnion("approve", [z.object({ approve: z.literal(true), role: StaffRole }), z.object({ approve: z.literal(false) })]);
+const Decision = z.discriminatedUnion("approve", [z.object({ approve: z.literal(true), role: StaffRole, licence_checked: z.boolean().default(false), ...Where }), z.object({ approve: z.literal(false) })]);
 endpoint(admin, "POST", "/admin/users/:id/decision", { access: ADMIN, body: Decision }, async ({ tx, user, id, body: b }) => {
   const r = await one(tx`update access_requests set status = ${b.approve ? "approved" : "rejected"}, decided_at = now(), decided_by = ${user.id}
-    where user_id::text = ${id} and status = 'pending' returning requested`);
+    where user_id::text = ${id} and status = 'pending' returning requested, specialty_id, licence_number, licence_country`);
   if (!r) throw new ApiError(409, "This request has already been decided.");
-  if (b.approve) await tx`update users set role = ${b.role} where id::text = ${id}`;
+  if (b.approve) {
+    await tx`update users set role = ${b.role} where id::text = ${id}`;
+    await setHospital(tx, id, b.role, b.hospital_id, b.is_manager);
+    // A doctor whose licence details are complete gets a profile. It is public only once a hospital adds them.
+    if (b.role === "doctor" && r.specialty_id && r.licence_number) {
+      await tx`insert into doctors (user_id, full_name, title, specialty_id, licence_number, licence_country, licence_checked_at, licence_checked_by)
+        select u.id, coalesce(nullif(u.full_name, ''), u.email), s.name, s.id, ${r.licence_number}, ${r.licence_country},
+          ${b.licence_checked ? new Date() : null}, ${b.licence_checked ? user.id : null}
+        from users u, specialties s where u.id::text = ${id} and s.id = ${r.specialty_id} on conflict (user_id) do nothing`;
+    }
+  }
   await audit(tx, user, b.approve ? "user.access_approved" : "user.access_rejected", "user", id, { requested: r.requested, ...(b.approve && { role: b.role }) });
   await notifyAccount(tx, id, b.approve ? "access_approved" : "access_rejected", `access-decided:${id}`);
   return { ok: true };
 });
 
-const UserPatch = z.object({ role: z.enum(["patient", ...StaffRole.options]).optional(), is_active: z.boolean().optional() });
+/** The licence proof a doctor uploaded with the request. */
+endpoint(admin, "GET", "/admin/users/:id/proof", { access: ADMIN }, async ({ tx, user, id }) => {
+  const r = await one(tx`select proof_enc, proof_name, proof_mime from access_requests where user_id::text = ${id} and proof_enc is not null`);
+  if (!r) throw new ApiError(404, "No proof has been uploaded.");
+  await audit(tx, user, "licence.proof_opened", "user", id);
+  return new Response(await decBytes(new Uint8Array(r.proof_enc)), { headers: { "Content-Type": r.proof_mime, "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(r.proof_name)}` } });
+});
+
+const UserPatch = z.object({ role: z.enum(["patient", ...StaffRole.options]).optional(), is_active: z.boolean().optional(), ...Where });
 endpoint(admin, "PATCH", "/admin/users/:id", { access: ADMIN, body: UserPatch }, async ({ tx, user, id, body: b }) => {
   if (id === user.id) throw new ApiError(409, "You cannot change your own role or disable yourself.");
   const old = await one(tx`select role from users where id::text = ${id} for update`);
@@ -65,45 +105,45 @@ endpoint(admin, "PATCH", "/admin/users/:id", { access: ADMIN, body: UserPatch },
   // Giving a role by hand also settles a waiting or rejected sign-up request.
   if (b.role && b.role !== "patient") await tx`update access_requests set status = 'approved', decided_at = now(), decided_by = ${user.id} where user_id::text = ${id} and status <> 'approved'`;
   await tx`update users set role = coalesce(${b.role ?? null}::user_role, role), is_active = coalesce(${b.is_active ?? null}::boolean, is_active) where id::text = ${id}`;
+  if (b.role || b.hospital_id !== undefined || b.is_manager !== undefined) await setHospital(tx, id, b.role ?? old.role, b.hospital_id, b.is_manager);
   await audit(tx, user, "user.changed", "user", id, b);
   return { ok: true };
 });
 
 // ---------- clinic setup ----------
-const Time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/, "Enter a time such as 09:00");
 const Money = z.number().min(0).nullish();
-const Doctor = z.object({
-  full_name: z.string().min(3).max(120), title: z.string().min(2).max(120), specialty_id: z.number().int(),
-  qualifications: z.string().max(300).default(""), bio: z.string().max(2000).default(""), consultation_minutes: z.number().int().min(5).max(180).default(20),
-  fee_bdt: Money, is_active: z.boolean().default(true), user_id: z.string().nullish(),
-  schedule: z.array(z.object({ weekday: z.number().int().min(0).max(6), start_time: Time, end_time: Time })).max(30).default([]),
-});
+/** The profile only. Where a doctor sits, the fee and the hours are set per hospital (routes/hospitals.ts). */
+const Doctor = Profile.extend({ is_active: z.boolean().default(true), user_id: z.string().nullish() });
 
 endpoint(admin, "GET", "/admin/doctors", { access: ADMIN }, ({ tx }) =>
-  tx`select d.*, s.name as specialty, coalesce((select jsonb_agg(jsonb_build_object('weekday', x.weekday, 'start_time', x.start_time, 'end_time', x.end_time) order by x.weekday, x.start_time)
-      from doctor_schedules x where x.doctor_id = d.id), '[]') as schedule
-    from doctors d join specialties s on s.id = d.specialty_id order by d.full_name`);
+  tx`select d.*, s.name as specialty, coalesce((select jsonb_agg(jsonb_build_object('hospital_id', h.id, 'hospital', h.name, 'fee', x.fee, 'is_active', x.is_active) order by h.name)
+      from doctor_hospitals x join hospitals h on h.id = x.hospital_id where x.doctor_id = d.id), '[]') as places
+    from doctors d join specialties s on s.id = d.specialty_id order by (d.licence_checked_at is null) desc, d.full_name`);
 
 async function saveDoctor(tx: Tx, user: User, b: z.output<typeof Doctor>, id: string | null): Promise<Row> {
   if (b.user_id && !await one(tx`select 1 from users where id::text = ${b.user_id} and role = 'doctor'`)) throw new ApiError(422, "The linked login must have the doctor role.");
-  if (b.schedule.some((s) => s.end_time.slice(0, 5) <= s.start_time.slice(0, 5))) throw new ApiError(422, "Each shift must end after it starts.");
-  const { closed_days } = await clinicHours(tx);
-  if (b.schedule.some((s) => closed_days.includes(s.weekday))) throw new ApiError(422, "A shift is on a day when the clinic is closed. Remove it, or change the closed days first.");
-  const { schedule, ...rest } = b, values = { ...rest, fee_bdt: b.fee_bdt ?? null, user_id: b.user_id || null };
-  const d = await one(id ? tx`update doctors set ${tx(values)} where id::text = ${id} returning id` : tx`insert into doctors ${tx(values)} returning id`);
-  if (!d) throw new ApiError(404, "Doctor not found");
-  await tx`delete from doctor_schedules where doctor_id = ${d.id}`;
-  if (schedule.length) await tx`insert into doctor_schedules ${tx(schedule.map((s) => ({ doctor_id: d.id, ...s })))}`;
+  const d = await saveProfile(tx, { ...b, user_id: b.user_id || null }, id);
   await audit(tx, user, "doctor.saved", "doctor", d.id);
   return d;
 }
 endpoint(admin, "POST", "/admin/doctors", { access: ADMIN, body: Doctor, status: 201 }, ({ tx, user, body }) => saveDoctor(tx, user, body, null));
 endpoint(admin, "PUT", "/admin/doctors/:id", { access: ADMIN, body: Doctor }, ({ tx, user, body, id }) => saveDoctor(tx, user, body, id));
 
+/** An administrator confirms the licence after looking it up with the country's medical council. */
+endpoint(admin, "POST", "/admin/doctors/:id/licence", { access: ADMIN, body: z.object({ checked: z.boolean() }) }, async ({ tx, user, id, body }) => {
+  const d = await one(tx`select licence_number, licence_country from doctors where id::text = ${id} for update`);
+  if (!d) throw new ApiError(404, "Doctor not found");
+  if (body.checked && !(d.licence_number && d.licence_country)) throw new ApiError(422, "Add the licence number and its country first.");
+  await tx`update doctors set licence_checked_at = ${body.checked ? new Date() : null}, licence_checked_by = ${body.checked ? user.id : null} where id::text = ${id}`;
+  await audit(tx, user, body.checked ? "licence.checked" : "licence.unchecked", "doctor", id);
+  return { ok: true };
+});
+
 const TimeOff = z.object({ starts_at: z.iso.datetime({ offset: true }), ends_at: z.iso.datetime({ offset: true }) });
 endpoint(admin, "POST", "/admin/doctors/:id/time-off", { access: ["admin", "receptionist"], body: TimeOff, status: 201 }, async ({ tx, user, id, body }) => {
   if (!await one(tx`select 1 from doctors where id::text = ${id}`)) throw new ApiError(404, "Doctor not found");
-  return await addTimeOff(tx, user, id, new Date(body.starts_at), new Date(body.ends_at));
+  // The front desk can only mark a doctor away from its own hospital.
+  return await addTimeOff(tx, user, id, new Date(body.starts_at), new Date(body.ends_at), user.role === "admin" ? null : myHospital(user));
 });
 
 endpoint(admin, "GET", "/admin/services", { access: ADMIN }, ({ tx }) => tx`select * from services order by name`);
@@ -123,17 +163,6 @@ endpoint(admin, "PUT", "/admin/clinic", { access: ADMIN, body: Clinic }, async (
   return { ok: true };
 });
 
-const Hours = z.object({ closed_days: z.array(z.number().int().min(0).max(6)).max(6, "The clinic must open on at least one day.").transform((d) => [...new Set(d)].sort()), open: Time, close: Time });
-endpoint(admin, "PUT", "/admin/hours", { access: ADMIN, body: Hours }, async ({ tx, user, body }) => {
-  if (body.close <= body.open) throw new ApiError(422, "Closing time must be after opening time.");
-  await tx`insert into app_settings (key, value) values ('hours', ${tx.json(body)}) on conflict (key) do update set value = excluded.value, updated_at = now()`;
-  await audit(tx, user, "clinic.hours_changed", "setting", "hours");
-  // Booked visits are never cancelled automatically. The administrator is told how many fall on a closed day.
-  const { n } = await one(tx`select count(*) as n from appointments where status = 'confirmed' and starts_at > now()
-    and extract(isodow from starts_at at time zone ${config.timezone})::int - 1 = any(${body.closed_days}::int[])`);
-  return { visits_on_closed_days: n };
-});
-
 endpoint(admin, "PUT", "/admin/ai", { access: ["admin", "doctor"], body: z.object({ enabled: z.boolean() }) }, async ({ tx, user, body }) => {
   await tx`update app_settings set value = ${tx.json(body.enabled)}, updated_at = now() where key = 'ai_enabled'`;
   await audit(tx, user, body.enabled ? "ai.enabled" : "ai.disabled", "setting", "ai_enabled");
@@ -143,7 +172,8 @@ endpoint(admin, "PUT", "/admin/ai", { access: ["admin", "doctor"], body: z.objec
 // ---------- overview, automation, audit ----------
 endpoint(admin, "GET", "/admin/overview", { access: ADMIN }, async ({ tx }) => {
   const zone = config.timezone;
-  const counts = await one(tx`select (select count(*) from patients) as patients, (select count(*) from doctors where is_active) as doctors,
+  const counts = await one(tx`select (select count(*) from patients) as patients, (select count(*) from doctors where is_active) as doctors, (select count(*) from hospitals where is_active and verified_at is not null) as hospitals,
+    (select count(*) from doctors where is_active and licence_checked_at is null) as unchecked_doctors,
     (select count(*) from appointments where date_trunc('month', starts_at at time zone ${zone}) = date_trunc('month', now() at time zone ${zone}) and status <> 'cancelled') as appointments,
     (select count(*) from escalations where status = 'open') as alerts,
     (select count(*) from outbox_events where event_type like '%reminder' and status = 'delivered') as delivered,
@@ -201,10 +231,10 @@ const cell = (v: unknown) => {
   return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
 };
 endpoint(admin, "GET", "/admin/reports/appointments.csv", { access: ADMIN }, async ({ tx, user }) => {
-  const list = await tx`select a.starts_at, d.full_name, s.name, a.visit_type, a.status, a.source from appointments a
-    join doctors d on d.id = a.doctor_id join specialties s on s.id = d.specialty_id order by a.starts_at`;
-  const lines = [["date", "doctor", "specialty", "visit_type", "status", "source"], // operational data only, no patient names
-    ...list.map((a) => [whenText(a.starts_at), a.full_name, a.name, a.visit_type, a.status, a.source])];
+  const list = await tx`select a.starts_at, h.name as hospital, h.timezone, d.full_name, s.name, a.visit_type, a.status, a.source from appointments a
+    join doctors d on d.id = a.doctor_id join specialties s on s.id = d.specialty_id join hospitals h on h.id = a.hospital_id order by a.starts_at`;
+  const lines = [["date", "hospital", "doctor", "specialty", "visit_type", "status", "source"], // operational data only, no patient names
+    ...list.map((a) => [whenText(a.starts_at, a.timezone), a.hospital, a.full_name, a.name, a.visit_type, a.status, a.source])];
   await audit(tx, user, "report.exported", "report", "appointments");
   return new Response(lines.map((l) => l.map(cell).join(",") + "\r\n").join(""), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="appointments.csv"' } });
 });

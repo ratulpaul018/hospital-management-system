@@ -40,7 +40,8 @@ export async function syncVideoCalls(): Promise<void> {
         on conflict (appointment_id) do update set attempts = v.attempts + 1, last_error = excluded.last_error,
           next_attempt_at = now() + make_interval(mins => least(60, 2 ^ (v.attempts + 1))::int) returning attempts`;
       if (a.wanted && v.attempts === 3) { // a person can still arrange the visit another way
-        await tx`insert into tasks (kind, title, patient_id) values ('video_link', 'No video link for an appointment yet. If it stays missing, call the patient by phone.', ${a.patient_id})`;
+        await tx`insert into tasks (kind, title, patient_id, hospital_id) values ('video_link', 'No video link for an appointment yet. If it stays missing, call the patient by phone.', ${a.patient_id},
+          (select hospital_id from appointments where id = ${a.id}))`;
       }
     });
   }));

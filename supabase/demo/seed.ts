@@ -19,7 +19,9 @@ const { enc, encBytes, encJson } = await import("../functions/api/crypto.ts");
 const { indexDocument } = await import("../functions/api/rag.ts");
 const { addDays, clinicDay } = await import("../functions/api/scheduling.ts");
 
+const HOSPITAL = "de400000-0000-4000-8000-000000000001", SECOND = "de400000-0000-4000-8000-000000000002";
 const STAFF = [["admin", "Admin", "admin"], ["reception", "Nadia Islam", "receptionist"], ["nurse", "Rina Das", "nurse"], ["auditor", "Kamal Uddin", "auditor"],
+  ["manager", "Farhana Karim", "receptionist"], ["manager2", "Sabbir Hossain", "receptionist"], ["reception2", "Mitu Saha", "receptionist"], ["nurse2", "Shila Roy", "nurse"],
   ["dr.hasan", "Dr. Tanvir Hasan", "doctor"], ["dr.rahman", "Dr. Ayesha Rahman", "doctor"], ["dr.mahmud", "Dr. S. Mahmud", "doctor"]];
 const PATIENTS = [["sara", "Sara Khan", "1994-03-12", "female"], ["ahmed", "Mohammad Ahmed", "1981-07-02", "male"],
   ["fatima", "Fatima Akter", "1990-11-23", "female"], ["rafi", "Rafi Hasan", "2001-01-15", "male"]];
@@ -93,19 +95,27 @@ await transaction(async (tx) => {
   }
   const doctors: Record<string, string> = {};
   for (const [key, name, title, specialty, qualifications, fee] of DOCTORS) {
-    const id = doctors[name] = (await one(tx`insert into doctors (user_id, full_name, title, specialty_id, qualifications, bio, fee_bdt)
-      values (${key && ids[key]}, ${name}, ${title}, (select id from specialties where name = ${specialty}), ${qualifications}, ${`${name} is a synthetic demo profile.`}, ${fee}) returning id`)).id;
+    const id = doctors[name] = (await one(tx`insert into doctors (user_id, full_name, title, specialty_id, qualifications, bio, licence_number, licence_country, licence_checked_at)
+      values (${key && ids[key]}, ${name}, ${title}, (select id from specialties where name = ${specialty}), ${qualifications}, ${`${name} is a synthetic demo profile.`}, ${`DEMO-${name}`}, 'BD', now()) returning id`)).id;
+    await tx`insert into doctor_hospitals (doctor_id, hospital_id, fee) values (${id}, ${HOSPITAL}, ${fee})`;
     for (const weekday of [0, 1, 2, 3, 5, 6]) { // closed on Friday
-      for (const [from, to] of [["09:00", "13:00"], ["14:00", "17:00"]]) await tx`insert into doctor_schedules (doctor_id, weekday, start_time, end_time) values (${id}, ${weekday}, ${from}, ${to})`;
+      for (const [from, to] of [["09:00", "13:00"], ["14:00", "17:00"]]) await tx`insert into doctor_schedules (doctor_id, hospital_id, weekday, start_time, end_time) values (${id}, ${HOSPITAL}, ${weekday}, ${from}, ${to})`;
     }
+  }
+  // Two more demo hospitals with their own doctors, and the staff and managers of the first two.
+  await tx.unsafe(await Deno.readTextFile("supabase/demo/load-demo-hospitals.sql"));
+  await tx`update hospitals set closed_days = '{4}', verified_at = now() where id = ${HOSPITAL}`;
+  for (const [key, hospital, manager] of [["reception", HOSPITAL, false], ["nurse", HOSPITAL, false], ["manager", HOSPITAL, true],
+    ["manager2", SECOND, true], ["reception2", SECOND, false], ["nurse2", SECOND, false]] as const) {
+    await tx`insert into hospital_members (user_id, hospital_id, is_manager) values (${ids[key]}, ${hospital}, ${manager})`;
   }
   for (const [name, bn, price] of SERVICES) await tx`insert into services (name, name_bn, price_bdt) values (${name}, ${bn}, ${price})`;
 
   const patients: string[] = [];
   for (const [i, [key, name, dob, sex]] of PATIENTS.entries()) {
     const verified = key !== "rafi";
-    const id = (await one(tx`insert into patients (user_id, full_name, date_of_birth, sex, phone, email, identity_verified_at, identity_method)
-      values (${ids[key]}, ${name}, ${dob}, ${sex}, ${`+88017000000${String(i).padStart(2, "0")}`}, ${`${key}@demo.example.com`}, ${verified ? new Date() : null}, ${verified ? "demo" : null}) returning id`)).id;
+    const id = (await one(tx`insert into patients (user_id, full_name, date_of_birth, sex, phone, email, identity_verified_at, identity_method, registered_hospital_id)
+      values (${ids[key]}, ${name}, ${dob}, ${sex}, ${`+88017000000${String(i).padStart(2, "0")}`}, ${`${key}@demo.example.com`}, ${verified ? new Date() : null}, ${verified ? "demo" : null}, ${HOSPITAL}) returning id`)).id;
     patients.push(id);
     for (const kind of ["privacy", "ai_processing", "messaging"]) await tx`insert into consents (patient_id, kind, granted, policy_version) values (${id}, ${kind}, true, 'demo')`;
   }
@@ -115,8 +125,8 @@ await transaction(async (tx) => {
   const visit = (patient: string, doctor: string, when: Date, status: string, kind = "Consultation") => {
     const key = `${doctor}${clinicDay(when)}`;
     serial[key] = (serial[key] ?? 0) + 1;
-    return one(tx`insert into appointments (patient_id, doctor_id, starts_at, ends_at, status, visit_type, serial_no)
-      values (${patient}, ${doctor}, ${when}, ${new Date(when.getTime() + 1_200_000)}, ${status}, ${kind}, ${serial[key]}) on conflict do nothing returning id, patient_id, doctor_id`);
+    return one(tx`insert into appointments (hospital_id, patient_id, doctor_id, starts_at, ends_at, status, visit_type, serial_no)
+      values (${HOSPITAL}, ${patient}, ${doctor}, ${when}, ${new Date(when.getTime() + 1_200_000)}, ${status}, ${kind}, ${serial[key]}) on conflict do nothing returning id, patient_id, doctor_id`);
   };
   const today = clinicDay();
   for (let back = 1; back < 175; back++) {
@@ -145,10 +155,10 @@ await transaction(async (tx) => {
   }
   for (const title of ["Lab summary", "Allergy panel"]) {
     const data = pdf(`${title} - synthetic demo report, not a real result`);
-    await tx`insert into documents (patient_id, kind, title, filename, mime, size_bytes, content_enc, shared_with_patient, uploaded_by)
-      values (${patients[0]}, 'lab_report', ${title}, ${title.toLowerCase().replace(" ", "-") + ".pdf"}, 'application/pdf', ${data.length}, ${await encBytes(data)}, true, ${ids.nurse})`;
+    await tx`insert into documents (hospital_id, patient_id, kind, title, filename, mime, size_bytes, content_enc, shared_with_patient, uploaded_by)
+      values (${HOSPITAL}, ${patients[0]}, 'lab_report', ${title}, ${title.toLowerCase().replace(" ", "-") + ".pdf"}, 'application/pdf', ${data.length}, ${await encBytes(data)}, true, ${ids.nurse})`;
   }
-  await tx`insert into messages (patient_id, sender_id, from_patient, body_enc) values (${patients[1]}, ${ids.ahmed}, true, ${await enc("Can I bring my mother to the visit?")})`;
+  await tx`insert into messages (hospital_id, patient_id, sender_id, from_patient, body_enc) values (${HOSPITAL}, ${patients[1]}, ${ids.ahmed}, true, ${await enc("Can I bring my mother to the visit?")})`;
   await tx`update app_settings set value = value || ${tx.json({ address: "House 12, Road 5, Dhanmondi, Dhaka (demo)", phone: "+880 0000-000000 (demo)" })} where key = 'clinic'`;
   for (const [collection, title, text] of KB) {
     const id = (await one(tx`insert into kb_documents (collection, title, source_name, content, status, expires_at, created_by, approved_by, approved_at)
