@@ -31,8 +31,8 @@ In Supabase open **SQL Editor**, paste the file and press **Run**:
 
 | Your project | Run |
 |---|---|
-| Version 1 already uses it | `supabase/migrations/0003_supabase_backend.sql`, then `0004_automatic_messages.sql`, then `0005_patient_care.sql` |
-| New and empty | `0001_schema.sql`, then `0002_reference_data.sql`, then `0003_supabase_backend.sql`, then `0004_automatic_messages.sql`, then `0005_patient_care.sql` |
+| Version 1 already uses it | `supabase/migrations/0003_supabase_backend.sql`, then `0004_automatic_messages.sql`, then `0005_patient_care.sql`, `0006_qa_fixes.sql` and `0007_version5.sql` |
+| New and empty | `0001_schema.sql`, then `0002_reference_data.sql`, then `0003_supabase_backend.sql`, then `0004_automatic_messages.sql`, then `0005_patient_care.sql`, `0006_qa_fixes.sql` and `0007_version5.sql` |
 
 Existing data is not changed.
 
@@ -132,6 +132,8 @@ Follow **[n8n/README.md](n8n/README.md)**. It lists every click, from importing 
 Notifications wait in the queue. Anything that has waited more than a day is marked as undelivered when n8n is connected, so patients do not receive a flood of old messages.
 
 **Moving a live version 2 site to version 3:** run `supabase/migrations/0004_automatic_messages.sql` and then `0005_patient_care.sql` in the SQL Editor, then `npm run deploy -- YOUR-REF`. Do this before the new website goes live, and connect n8n last.
+
+**Moving a live version 4 site to version 5:** run `supabase/migrations/0006_qa_fixes.sql` (skip it if it was already run) and then `0007_version5.sql`, then `npm run deploy -- YOUR-REF`, and only then publish the website.
 
 ---
 

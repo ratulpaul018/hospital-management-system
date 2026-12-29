@@ -436,5 +436,6 @@ export const bn: Record<string, string> = {
 "Medicine reminder":"ওষুধের রিমাইন্ডার",
 "Notification":"নোটিফিকেশন",
 "Prescription":"প্রেসক্রিপশন",
-"Appointments report":"অ্যাপয়েন্টমেন্ট রিপোর্ট"
+"Appointments report":"অ্যাপয়েন্টমেন্ট রিপোর্ট",
+"You added this document, so someone else must approve it.":"আপনি এই ডকুমেন্ট যোগ করেছেন, তাই অন্য কাউকে অনুমোদন করতে হবে।"
 };
