@@ -5,14 +5,14 @@ import { useState } from "react";
 import { sessionId, useApp, type Role } from "@/lib/app";
 import { Cross, Icon, type IconName } from "@/components/icons";
 
-const ICONS: Record<string, IconName> = { Overview: "overview", Patients: "user", Doctors: "user", Appointments: "calendar", "AI Assistant": "spark", Messages: "message", Reports: "report", "Intake form": "form", "My care": "heart", Settings: "settings", Escalations: "alert", "Live chats": "message", Knowledge: "book", Users: "users", "Clinic setup": "clinic", Automation: "bolt", "Audit log": "shield", Tasks: "form", "Follow-ups": "heart" };
+const ICONS: Record<string, IconName> = { Overview: "overview", Patients: "user", Doctors: "user", Appointments: "calendar", "AI Assistant": "spark", Messages: "message", Reports: "report", "Intake form": "form", "My care": "heart", Settings: "settings", Escalations: "alert", "Live chats": "message", Knowledge: "book", Users: "users", "Clinic setup": "clinic", Hospitals: "clinic", Automation: "bolt", "Audit log": "shield", Tasks: "form", "Follow-ups": "heart" };
 const NAV: Record<Role | "visitor", [string, string][]> = {
   visitor: [["Overview", "/"], ["Doctors", "/doctors"], ["Appointments", "/book"], ["AI Assistant", "/assistant"], ["Messages", "/app/messages"], ["Reports", "/app/records"], ["Settings", "/app/settings"]],
   patient: [["Overview", "/app"], ["My care", "/app/care"], ["Appointments", "/app/appointments"], ["AI Assistant", "/app/assistant"], ["Messages", "/app/messages"], ["Reports", "/app/records"], ["Intake form", "/app/intake"], ["Settings", "/app/settings"]],
   doctor: [["Overview", "/app"], ["Patients", "/app/patients"], ["Appointments", "/app/appointments"], ["Escalations", "/app/escalations"], ["Follow-ups", "/app/follow-ups"], ["Messages", "/app/messages"], ["Knowledge", "/app/knowledge"], ["Settings", "/app/settings"]],
   nurse: [["Overview", "/app"], ["Patients", "/app/patients"], ["Appointments", "/app/appointments"], ["Escalations", "/app/escalations"], ["Live chats", "/app/chats"], ["Tasks", "/app/tasks"], ["Messages", "/app/messages"], ["Knowledge", "/app/knowledge"], ["Settings", "/app/settings"]],
   receptionist: [["Overview", "/app"], ["Patients", "/app/patients"], ["Appointments", "/app/appointments"], ["Live chats", "/app/chats"], ["Tasks", "/app/tasks"], ["Messages", "/app/messages"], ["Knowledge", "/app/knowledge"], ["Settings", "/app/settings"]],
-  admin: [["Overview", "/app"], ["Patients", "/app/patients"], ["Appointments", "/app/appointments"], ["Messages", "/app/messages"], ["Users", "/app/users"], ["Clinic setup", "/app/setup"], ["Knowledge", "/app/knowledge"], ["Automation", "/app/automation"], ["Audit log", "/app/audit"], ["Settings", "/app/settings"]],
+  admin: [["Overview", "/app"], ["Patients", "/app/patients"], ["Appointments", "/app/appointments"], ["Messages", "/app/messages"], ["Users", "/app/users"], ["Hospitals", "/app/hospitals"], ["Clinic setup", "/app/setup"], ["Knowledge", "/app/knowledge"], ["Automation", "/app/automation"], ["Audit log", "/app/audit"], ["Settings", "/app/settings"]],
   auditor: [["Automation", "/app/automation"], ["Audit log", "/app/audit"], ["Knowledge", "/app/knowledge"], ["Settings", "/app/settings"]],
 };
 
@@ -21,7 +21,7 @@ export function Sidebar() {
   const { t, me, supabase, config, api } = useApp();
   const path = usePathname(), router = useRouter(); const [open, setOpen] = useState(false);
   // Inside the workspace the menu waits for the account, so a signed-in person never sees the visitor menu flash by.
-  const links = me?.access_request?.status === "pending" ? NAV.patient.slice(0, 1) : me ? NAV[me.role] : path.startsWith("/app") ? [] : NAV.visitor;
+  const links = me?.access_request?.status === "pending" ? NAV.patient.slice(0, 1) : me ? (me.is_manager && me.role !== "admin" ? [...NAV[me.role].slice(0, 1), ["Hospitals", "/app/hospitals"] as [string, string], ...NAV[me.role].slice(1)] : NAV[me.role]) : path.startsWith("/app") ? [] : NAV.visitor;
   const active = (h: string) => h === "/" || h === "/app" ? path === h : path.startsWith(h) || (h === "/app/appointments" && path === "/app/book");
   const signOut = async () => {
     sessionStorage.removeItem("chat"); sessionStorage.setItem("signed-out", "1"); // the next sign-in opens the overview, not this page

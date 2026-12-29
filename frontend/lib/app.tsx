@@ -5,9 +5,10 @@ import { bn } from "./bn";
 
 export type Role = "patient" | "doctor" | "receptionist" | "nurse" | "admin" | "auditor";
 export type Me = { id: string; email: string; full_name: string; role: Role; patient_id: string | null; doctor_id: string | null; identity_verified: boolean;
+  hospital_id: string | null; hospital: string | null; is_manager: boolean;
   access_request: null | { requested: "staff" | "doctor"; status: "pending" | "approved" | "rejected" };
   profile: null | Record<string, string | null>; consents: null | Record<string, boolean> };
-export type Config = { timezone: string; clinic: { name: string; phone: string; address: string; emergency_number: string }; hours?: { closed_days: number[]; open: string; close: string }; ai_enabled: boolean; ai_provider: string; demo: boolean; video_enabled?: boolean };
+export type Config = { timezone: string; clinic: { name: string; phone: string; address: string; emergency_number: string }; ai_enabled: boolean; ai_provider: string; demo: boolean; video_enabled?: boolean };
 // Both are public by design. Supabase's secret key must never be in the website.
 export const SUPABASE_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").replace(/\/+$/, ""), SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
 // The API returns plain JSON rows; pages read the fields they show.
@@ -25,7 +26,7 @@ type Ctx = {
   config: Config | null; supabase: SupabaseClient | null; me: Me | null; ready: boolean; mfaNeeded: boolean; loadError: string;
   lang: "en" | "bn"; setLang: (l: "en" | "bn") => void; dark: boolean; setDark: (d: boolean) => void; country: string; setCountry: (c: string) => void; zone: string; setZone: (z: string) => void;
   t: (s: string) => string; api: <T = Row>(path: string, opt?: { method?: string; body?: unknown; form?: FormData; headers?: Record<string, string>; blob?: boolean }) => Promise<T>;
-  refresh: () => Promise<void>; refreshConfig: () => Promise<void>; emergency: string; fmt: (iso: string, style?: "full" | "date" | "time" | "short") => string;
+  refresh: () => Promise<void>; refreshConfig: () => Promise<void>; emergency: string; fmt: (iso: string, style?: "full" | "date" | "time" | "short", zone?: string) => string;
 };
 const C = createContext<Ctx>(null as unknown as Ctx);
 export const useApp = () => useContext(C);
@@ -119,7 +120,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       config, supabase, me, ready, mfaNeeded, loadError, lang, setLang, dark, setDark, country, setCountry, zone, setZone, api,
       t: (s) => (lang === "bn" ? bn[s] ?? s : s), refresh: async () => { if (supabase) await loadMe(supabase); }, refreshConfig: async () => setConfig(await api("/public/config")),
       emergency: country === "BD" ? config?.clinic?.emergency_number || "999" : COUNTRIES[country].number,
-      fmt: (iso, style = "full") => new Intl.DateTimeFormat(locale, { timeZone: zone, ...(style === "time" ? { hour: "2-digit", minute: "2-digit", hour12: true }
+      fmt: (iso, style = "full", at = zone) => new Intl.DateTimeFormat(locale, { timeZone: at, ...(style === "time" ? { hour: "2-digit", minute: "2-digit", hour12: true }
         : style === "date" ? { day: "numeric", month: "short", year: "numeric" } : style === "short" ? { day: "numeric", month: "short" }
         : { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: true }) }).format(new Date(iso)),
     };
