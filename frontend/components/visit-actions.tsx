@@ -14,12 +14,15 @@ export function useVisitActions(reload: () => void) {
     run(async () => { await api(`/appointments/${a.id}/status`, { method: "POST", body: { status } }); setDone({ id: a.id, name: a.patient, status }); });
   };
   const undo = () => done && run(async () => { await api(`/appointments/${done.id}/undo`, { method: "POST", body: { from: done.status } }); setDone(null); });
+  const complete = (a: Row) => confirm(`${t("Complete this visit?")}\n${a.patient}`) && run(async () => { await api(`/appointments/${a.id}/status`, { method: "POST", body: { status: "completed" } }); setDone(null); });
+  /** For the doctor, after check-in. */
+  const finish = (a: Row) => ["checked_in", "in_consultation"].includes(a.status) && <Btn kind="soft" disabled={busy} onClick={() => complete(a)}>{t("Complete visit")}</Btn>;
   const buttons = (a: Row) => a.status === "confirmed" && <>
     <Btn kind="outline" disabled={busy} onClick={() => set(a, "checked_in")}>{t("Check in")}</Btn>
     {Date.parse(a.starts_at) < Date.now() && <Btn kind="soft" disabled={busy} onClick={() => set(a, "no_show")}>{t("No-show")}</Btn>}</>;
   const bar = <><Err text={err} />{done && <div role="status" className="my-2 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-okbg px-4 py-2 text-sm text-ok">
     <span>{done.name}: <b>{t(done.status === "checked_in" ? "Checked in" : "No-show")}</b></span><Btn kind="outline" disabled={busy} onClick={undo}>{t("Undo")}</Btn></div>}</>;
-  return { buttons, bar };
+  return { buttons, finish, bar };
 }
 
 /** One list per doctor, in serial order, so that the #1 of one doctor is never mixed with another's. */
