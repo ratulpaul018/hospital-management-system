@@ -11,7 +11,7 @@ import { slots } from "../scheduling.ts";
 export const publicInfo = new Hono();
 
 endpoint(publicInfo, "GET", "/public/config", { access: "public" }, async ({ tx }) => ({
-  timezone: config.timezone, policy_version: config.policyVersion, clinic: await setting(tx, "clinic"),
+  timezone: config.timezone, policy_version: config.policyVersion, clinic: await setting(tx, "clinic"), hours: await setting(tx, "hours"),
   ai_enabled: await setting(tx, "ai_enabled"), ai_provider: provider(), demo: config.appEnv === "demo", video_enabled: config.videoEnabled,
 }));
 
@@ -37,7 +37,7 @@ endpoint(publicInfo, "GET", "/public/places", { access: "public" }, async ({ tx 
     where h.is_active and h.verified_at is not null and c.is_open order by h.name`,
 }));
 
-const hospitalRows = `select h.id, h.name, h.address, h.phone, h.timezone, h.online_booking, a.id as area_id, a.name as area, a.city, c.code as country_code, c.name as country
+const hospitalRows = `select h.id, h.name, h.address, h.phone, h.timezone, h.online_booking, h.closed_days, h.opens, h.closes, a.id as area_id, a.name as area, a.city, c.code as country_code, c.name as country
   from hospitals h join areas a on a.id = h.area_id join countries c on c.code = a.country_code where h.is_active and h.verified_at is not null and c.is_open`;
 
 endpoint(publicInfo, "GET", "/public/hospitals", { access: "public" }, async ({ tx, c }) => {

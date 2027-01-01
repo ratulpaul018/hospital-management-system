@@ -8,11 +8,14 @@ import type { Role } from "./http.ts";
 import { notifyStaff } from "./notify.ts";
 import { atHospital } from "./scope.ts";
 
+export type Privacy = "everyone" | "care_team" | "admin_only";
 export type User = {
   id: string; email: string; full_name: string; role: Role; language: "en" | "bn"; ip: string;
   patient_id: string | null; doctor_id: string | null; identity_verified: boolean;
   /** For front desk and nurse accounts: the hospital they work for. A manager may edit it. */
   hospital_id: string | null; hospital: string | null; is_manager: boolean;
+  /** Who may write to this person. */
+  message_privacy: Privacy;
   /** Asked for when signing up. It gives no rights: only the role does. */
   access_request: { requested: "staff" | "doctor"; status: "pending" | "approved" | "rejected" } | null;
 };
@@ -54,7 +57,7 @@ export async function userFrom(header: string | undefined, ip: string): Promise<
   const toUser = (): User => ({
     id: row.id, email: row.email, full_name: row.full_name, role: row.role, language: row.language, ip,
     patient_id: row.patient_id, doctor_id: row.doctor_id, identity_verified: row.verified, access_request: row.access_request,
-    hospital_id: row.hospital_id, hospital: row.hospital, is_manager: row.is_manager,
+    hospital_id: row.hospital_id, hospital: row.hospital, is_manager: row.is_manager, message_privacy: row.message_privacy,
   });
   if (!row) { // first sign-in: every new account starts as a patient, whatever it asked for
     const meta = (claims.user_metadata ?? {}) as Record<string, unknown>;
@@ -87,6 +90,7 @@ export function ownPatient(user: User): string {
 /** Throws unless this user may see this patient. clinical = notes, reports and prescriptions. */
 export async function patientAccess(tx: Tx, user: User, patientId: string, clinical: boolean): Promise<void> {
   let ok = false;
+  if (await one(tx`select 1 from patients where id::text = ${patientId} and merged_into is not null`)) throw new ApiError(409, "This record was merged into another one. Open the record that was kept.");
   if (user.role === "patient") {
     ok = user.patient_id === patientId;
     if (ok && clinical && !user.identity_verified) throw new ApiError(403, "IDENTITY_REQUIRED");

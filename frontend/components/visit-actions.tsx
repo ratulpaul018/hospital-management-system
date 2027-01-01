@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useApp, type Row } from "@/lib/app";
+import { drName } from "@/lib/doctor";
 import { Btn, Err } from "@/components/ui";
 
 /** Check-in and no-show with a confirmation first and an Undo afterwards. */
@@ -29,5 +30,5 @@ export function useVisitActions(reload: () => void) {
 export function byDoctor(list: Row[]): [string, string, Row[]][] {
   const groups = new Map<string, Row[]>();
   for (const a of list) groups.set(a.doctor_id, [...(groups.get(a.doctor_id) ?? []), a]);
-  return [...groups].map(([id, rows]): [string, string, Row[]] => [id, rows[0].doctor, rows.sort((a, b) => a.serial_no - b.serial_no)]).sort((a, b) => a[1].localeCompare(b[1]));
+  return [...groups].map(([id, rows]): [string, string, Row[]] => [id, drName(rows[0].doctor), rows.sort((a, b) => a.serial_no - b.serial_no)]).sort((a, b) => a[1].localeCompare(b[1]));
 }

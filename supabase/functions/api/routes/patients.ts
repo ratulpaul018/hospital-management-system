@@ -4,11 +4,12 @@ import { z } from "zod";
 import { audit } from "../audit.ts";
 import { ownPatient, patientAccess } from "../auth.ts";
 import { dec, decBytes, decJson, encBytes, encJson } from "../crypto.ts";
-import { one, type Tx } from "../db.ts";
+import { one, type Row, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
 import { bytesValue, documentBytes, fileType, readFile, readForm } from "../files.ts";
 import { endpoint, parse } from "../http.ts";
 import { notifyClinicians, notifyPatient } from "../notify.ts";
+import { isMobile, mobile } from "../phone.ts";
 import { check } from "../safety.ts";
 import { whenText } from "../scheduling.ts";
 import { atHospital, myHospital, patientHospital } from "../scope.ts";
@@ -19,9 +20,10 @@ export const patients = new Hono();
 export const phoneKey = (phone: string) => phone.replace(/\D/g, "").slice(-10);
 
 /** Records that look like the same person: same mobile number, or same name and date of birth. */
-export const twins = (tx: Tx, p: { id?: string | null; full_name: string; date_of_birth: string | null; phone: string | null }, hospitalId?: string | null) =>
+type Person = { id?: string | null; full_name: string; date_of_birth: string | null; phone: string | null };
+export const twins = (tx: Tx, p: Person, hospitalId?: string | null) =>
   tx`select id, full_name, phone, date_of_birth from patients
-    where id is distinct from ${p.id ?? null}::uuid ${hospitalId === undefined ? tx`` : tx`and ${atHospital(tx, tx`patients.id`, hospitalId)}`} and (
+    where merged_into is null and id is distinct from ${p.id ?? null}::uuid ${hospitalId === undefined ? tx`` : tx`and ${atHospital(tx, tx`patients.id`, hospitalId)}`} and (
       (${phoneKey(p.phone ?? "")} <> '' and right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 10) = ${phoneKey(p.phone ?? "")})
       or (lower(btrim(full_name)) = lower(btrim(${p.full_name})) and date_of_birth = ${p.date_of_birth}::date))
     order by created_at limit 5`;
@@ -31,12 +33,12 @@ endpoint(patients, "GET", "/patients", { access: ["doctor", "nurse", "receptioni
   const staff = user.role === "receptionist" || user.role === "nurse";
   const here = (column: ReturnType<typeof tx>) => staff ? tx`and ${column} = ${user.hospital_id}::uuid` : user.role === "doctor" ? tx`and a.doctor_id = ${user.doctor_id}` : tx``;
   const list = await tx`select p.id, p.full_name, p.date_of_birth, extract(year from age(p.date_of_birth))::int as age, p.sex, p.phone, p.identity_verified_at, p.possible_duplicate_of,
-      exists (select 1 from patients o where o.id <> p.id ${staff ? tx`and ${atHospital(tx, tx`o.id`, user.hospital_id)}` : tx``} and (
+      exists (select 1 from patients o where o.id <> p.id and o.merged_into is null ${staff ? tx`and ${atHospital(tx, tx`o.id`, user.hospital_id)}` : tx``} and (
         (coalesce(p.phone, '') <> '' and right(regexp_replace(coalesce(o.phone, ''), '[^0-9]', '', 'g'), 10) = right(regexp_replace(p.phone, '[^0-9]', '', 'g'), 10))
         or (lower(btrim(o.full_name)) = lower(btrim(p.full_name)) and o.date_of_birth = p.date_of_birth))) as duplicate,
       (select max(starts_at) from appointments a where a.patient_id = p.id and a.status = 'completed' ${here(tx`a.hospital_id`)}) as last_visit,
       (select min(starts_at) from appointments a where a.patient_id = p.id and a.status = 'confirmed' and a.starts_at > now() ${here(tx`a.hospital_id`)}) as next_visit
-    from patients p where (p.full_name ilike ${like} or p.phone like ${like})
+    from patients p where p.merged_into is null and (p.full_name ilike ${like} or p.phone like ${like})
       ${user.role === "doctor" ? tx`and exists (select 1 from appointments a where a.patient_id = p.id and a.doctor_id = ${user.doctor_id})` : tx``}
       ${staff ? tx`and ${atHospital(tx, tx`p.id`, user.hospital_id)}` : tx``}
     order by p.full_name limit 100`;
@@ -46,7 +48,7 @@ endpoint(patients, "GET", "/patients", { access: ["doctor", "nurse", "receptioni
 
 const NewPatient = z.object({
   full_name: z.string().min(2).max(120), date_of_birth: z.iso.date(), sex: z.enum(["female", "male", "other"]),
-  phone: z.string().regex(/^\+?[0-9]{8,15}$/, "Enter a valid mobile number"), hospital_id: z.uuid().nullish(), email: z.string().max(200).default(""), messaging: z.boolean().default(false), privacy: z.literal(true), allow_duplicate: z.boolean().default(false),
+  phone: z.string().max(30).refine(isMobile, "Enter an 11-digit Bangladesh mobile number starting with 01 (01XXXXXXXXX).").transform(mobile), hospital_id: z.uuid().nullish(), email: z.string().max(200).default(""), messaging: z.boolean().default(false), privacy: z.literal(true), allow_duplicate: z.boolean().default(false),
 });
 endpoint(patients, "POST", "/patients", { access: ["receptionist", "nurse", "admin"], body: NewPatient, status: 201 }, async ({ tx, user, body: b, c }) => {
   // One registration per phone number at a time, so a double click cannot create two records.
@@ -62,6 +64,61 @@ endpoint(patients, "POST", "/patients", { access: ["receptionist", "nurse", "adm
   return { id: p.id, possible_duplicate: !!found.length };
 });
 
+// ---------- one person, two records ----------
+/** Both records, if the system has a reason to think they are one person. */
+async function pair(tx: Tx, a: string, b: string): Promise<[Row, Row]> {
+  const rows = a === b ? [] : await tx`select * from patients where id::text in (${a}, ${b}) order by id for update`;
+  if (rows.length !== 2) throw new ApiError(404, "Patient not found");
+  if (rows.some((p) => p.merged_into)) throw new ApiError(409, "One of these records has already been merged.");
+  const [x, y] = rows[0].id === a ? [rows[0], rows[1]] : [rows[1], rows[0]];
+  if (x.possible_duplicate_of !== y.id && y.possible_duplicate_of !== x.id && !(await twins(tx, x as Person)).some((p) => p.id === y.id)) throw new ApiError(409, "These records are not marked as possible duplicates.");
+  return [x, y];
+}
+
+/** For the side-by-side view: who the records belong to and how much is in them. Counts only, never the content. */
+endpoint(patients, "GET", "/patients/:id/compare/:other", { access: ["admin"] }, async ({ tx, user, id, c }) => {
+  const both = await pair(tx, id, c.req.param("other") ?? "");
+  const rows = await tx`select p.id, p.full_name, p.date_of_birth, p.sex, p.phone, p.email, p.address, p.created_at, p.user_id is not null as has_login, p.identity_verified_at is not null as verified, h.name as hospital,
+      (select count(*) from appointments x where x.patient_id = p.id) as visits, (select count(*) from messages x where x.patient_id = p.id) as messages,
+      (select count(*) from documents x where x.patient_id = p.id) as documents, (select count(*) from prescriptions x where x.patient_id = p.id) as prescriptions
+    from patients p left join hospitals h on h.id = p.registered_hospital_id where p.id in (${both[0].id}, ${both[1].id})`;
+  await audit(tx, user, "patient.compared", "patient", both[0].id, { other: both[1].id });
+  return both.map((p) => rows.find((r) => r.id === p.id));
+});
+
+const LINKED = ["appointments", "consultations", "prescriptions", "follow_ups", "documents", "intake_forms", "messages", "conversations", "escalations", "tasks", "medicine_reminders", "check_ins", "consents"];
+/** :id is the record that is kept. Everything happens in this request's transaction: all of it, or nothing. */
+endpoint(patients, "POST", "/patients/:id/merge", { access: ["admin"], body: z.object({ other_id: z.uuid(), confirm: z.literal(true) }) }, async ({ tx, user, id, body }) => {
+  const [kept, gone] = await pair(tx, id, body.other_id);
+  if (kept.user_id && gone.user_id) throw new ApiError(409, "Both records have their own sign-in, so they cannot be merged here. Ask the patient which account they use, and disable the other one first.");
+  const choices = await tx`select distinct on (patient_id, kind) patient_id, kind, granted from consents where patient_id in (${kept.id}, ${gone.id}) order by patient_id, kind, id desc`;
+  await tx`select set_config('hms.merge_into', ${kept.id}, true)`;
+  const moved: Record<string, unknown[]> = {};
+  for (const table of LINKED) {
+    const rows = await tx`update ${tx(table)} t set patient_id = ${kept.id} where t.patient_id = ${gone.id} returning to_jsonb(t) ->> 'id' as id, to_jsonb(t) ->> 'appointment_id' as visit`
+      .catch((ex) => { throw (ex as { code?: string }).code === "23P01" ? new ApiError(409, "Both records have a visit at the same time. Cancel or move one of the two visits first.") : ex; });
+    if (rows.length) moved[table] = rows.map((r) => r.id ?? r.visit);
+  }
+  await tx`select set_config('hms.merge_into', '', true)`;
+  // Where the two records disagree about a consent, "no" wins until the patient chooses again.
+  for (const kind of new Set(choices.map((x) => x.kind))) {
+    const both = choices.filter((x) => x.kind === kind);
+    if (both.length === 2 && both[0].granted !== both[1].granted) await tx`insert into consents (patient_id, kind, granted, policy_version) values (${kept.id}, ${kind}, false, 'record_merge')`;
+  }
+  // The sign-in moves only if the kept record has none. Its identity check goes with it: a check of the other record says nothing about who signs in.
+  const login = !kept.user_id && gone.user_id;
+  await tx`update patients set merged_into = ${kept.id}, merged_at = now(), user_id = null, possible_duplicate_of = null where id = ${gone.id}`;
+  const fill = (k: string) => kept[k] || gone[k] || kept[k];
+  await tx`update patients set ${tx({ phone: fill("phone"), email: fill("email"), address: fill("address"), blood_group: fill("blood_group"), emergency_contact: fill("emergency_contact"), registered_hospital_id: fill("registered_hospital_id"),
+    possible_duplicate_of: kept.possible_duplicate_of === gone.id ? null : kept.possible_duplicate_of,
+    ...(login && { user_id: gone.user_id, identity_verified_at: gone.identity_verified_at, identity_method: gone.identity_method }) })} where id = ${kept.id}`;
+  await tx`update patients set possible_duplicate_of = ${kept.id} where possible_duplicate_of = ${gone.id} and id <> ${kept.id}`;
+  await tx`update tasks set status = 'done', done_by = ${user.id} where kind = 'duplicate' and patient_id = ${kept.id} and status = 'open'`;
+  await tx`insert into patient_merges (kept_id, merged_id, merged_by, moved) values (${kept.id}, ${gone.id}, ${user.id}, ${tx.json({ ...moved, login: !!login } as never)})`;
+  await audit(tx, user, "patient.merged", "patient", kept.id, { merged: gone.id, login_moved: !!login, moved: Object.fromEntries(Object.entries(moved).map(([k, v]) => [k, v.length])) });
+  return { id: kept.id };
+});
+
 endpoint(patients, "POST", "/patients/:id/verify-identity", { access: ["receptionist", "nurse"] }, async ({ tx, user, id }) => {
   await patientAccess(tx, user, id, false);
   await tx`update patients set identity_verified_at = now(), identity_method = 'in_person' where id::text = ${id}`;
@@ -72,6 +129,8 @@ endpoint(patients, "POST", "/patients/:id/verify-identity", { access: ["receptio
 endpoint(patients, "GET", "/patients/:id", { access: "signed-in" }, async ({ tx, user, id }) => {
   const patient = await one(tx`select * from patients where id::text = ${id}`);
   if (!patient) throw new ApiError(404, "Patient not found");
+  // A merged record is empty: an administrator is shown where everything went.
+  if (patient.merged_into && user.role === "admin") return { patient, clinical_access: false, duplicate_id: null, appointments: [] };
   await patientAccess(tx, user, id, false);
   const mayReadClinical = await patientAccess(tx, user, id, true).then(() => true, (ex) => { if (ex instanceof ApiError) return false; throw ex; });
   // Front desk and nurses see only what happened at their own hospital. Sharing between hospitals needs the patient's consent (version 8).

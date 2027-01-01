@@ -6,6 +6,7 @@ import { useApp, useLoad, type Row } from "@/lib/app";
 import { actionText } from "@/lib/labels";
 import { AppHead } from "@/components/pills";
 import { VisitRow } from "@/components/visit-row";
+import { drName } from "@/lib/doctor";
 import { byDoctor, useVisitActions } from "@/components/visit-actions";
 import { TaskItems } from "@/components/task-list";
 import { Icon } from "@/components/icons";
@@ -15,7 +16,7 @@ import { Agenda, Avatar, Btn, Card, Empty, Err, H2, LinkBtn, Loading, NumSkeleto
 function Hello({ title, sub }: { title: string; sub: string }) {
   const { t, me, config } = useApp();
   const h = +new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hourCycle: "h23", timeZone: config?.timezone }).format(new Date());
-  const n = me!.full_name, first = n.startsWith("Dr.") ? `Dr. ${n.split(" ").at(-1)}` : n.split(" ")[0];
+  const n = me!.full_name, first = me!.role === "doctor" ? drName(n) : n.split(" ")[0];
   return <AppHead today title={`${t(h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening")}${first && `, ${first}`}`} sub={`${t(title)} • ${t(sub)}`} />;
 }
 const SIDE = "mt-5 grid gap-5 xl:grid-cols-[minmax(0,1fr)_300px]";

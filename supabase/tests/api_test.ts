@@ -339,7 +339,8 @@ test("one hospital cannot see another hospital's patients", async () => {
   const visit = (await api("sara", "GET", "/appointments")).body.find((a: Json) => a.hospital_id === HOSPITAL);
   assert.equal((await api("reception2", "POST", `/appointments/${visit.id}/status`, { json: { status: "cancelled" } })).status, 404);
   const [farid] = (await api(null, "GET", "/public/doctors?q=Farid")).body;
-  const slot = async (hospital: string) => (await api(null, "GET", `/public/doctors/${farid.id}/slots?start=${day(1)}&days=14&hospital=${hospital}`)).body[0];
+  const busy = await db`select starts_at, ends_at from appointments where patient_id = ${sara} and status not in ('cancelled', 'no_show')`; // her own visits depend on the day the demo data was loaded
+  const slot = async (hospital: string) => (await api(null, "GET", `/public/doctors/${farid.id}/slots?start=${day(1)}&days=14&hospital=${hospital}`)).body.find((s: string) => !busy.some((a) => +a.starts_at < Date.parse(s) + 36e5 && +a.ends_at > Date.parse(s)));
   // A front desk books at its own hospital, and only for a patient it knows.
   assert.equal((await api("reception2", "POST", "/appointments", { json: { doctor_id: farid.id, starts_at: await slot(SECOND), patient_id: sara } })).status, 403);
   assert.equal((await api("sara", "POST", "/appointments", { json: { doctor_id: farid.id, starts_at: await slot(SECOND) } })).status, 422);
@@ -387,6 +388,210 @@ test("a manager runs the own hospital only, and nothing is public before an admi
   } finally {
     await db`delete from doctors where full_name = 'Dr. New Person'`;
   }
+});
+
+// ---------- version 8 ----------
+const privacy = (who: string, value: string) => api(who, "PUT", "/me/message-privacy", { json: { who: value } });
+
+test("v8: only Bangladeshi mobile numbers are accepted", async () => {
+  const p = await signUp({ full_name: "Phone Test" }), save = (phone: string) => as(p, "PUT", "/me/profile", { full_name: "Phone Test", date_of_birth: "1990-01-01", sex: "other", phone, privacy: true });
+  for (const bad of ["+447911123456", "0171234567", "017123456789", "02123456789"]) assert.equal((await save(bad)).status, 422, bad);
+  assert.equal((await save("+880 1999-000111")).status, 200);
+  assert.equal((await as(p, "GET", "/me")).body.profile.phone, "01999000111");
+});
+
+test("v8: automation numbers add up, and old failures keep being reported", async () => {
+  const [old] = await db`insert into outbox_events (event_type, channel, recipient, subject, body, dedupe_key, status, last_error, created_at) values ('staff_task', 'email', 'x@demo.example.com', 's', 'b', 'v8-old-failure', 'dead', 'Not sent: test', now() - interval '90 days') returning id`;
+  try {
+    const r = (await api("admin", "GET", "/admin/automation")).body, t = r.today;
+    assert.equal(t.created, t.delivered + t.undelivered + t.waiting + t.skipped);
+    assert.ok(r.undelivered.n >= 1 && Date.parse(r.undelivered.oldest) <= Date.now() - 89 * 864e5);
+  } finally { await db`delete from outbox_events where id = ${old.id}`; }
+});
+
+test("v8: a doctor chooses a hospital at sign-up and is linked to it on approval", async () => {
+  const p = await signUp({ full_name: "Dr. Link Test", requested_role: "doctor" }), [spec] = (await api(null, "GET", "/public/specialties")).body;
+  await as(p, "GET", "/me");
+  const send = (hospital_id: string) => api(null, "POST", "/me/licence", { headers: p.headers, form: { ...form, hospital_id } });
+  const form = { specialty_id: String(spec.id), licence_number: `V8-${p.id.slice(0, 8)}`, licence_country: "BD" };
+  assert.equal((await send(crypto.randomUUID())).status, 422);
+  assert.equal((await send(SECOND)).status, 200);
+  const row = (await api("admin", "GET", "/admin/users")).body.find((u: Json) => u.id === p.id);
+  assert.equal(row.requested_hospital_id, SECOND);
+  assert.equal((await api("admin", "POST", `/admin/users/${p.id}/decision`, { json: { approve: true, role: "doctor" } })).status, 200);
+  const places = await db`select x.hospital_id from doctor_hospitals x join doctors d on d.id = x.doctor_id where d.user_id = ${p.id}`;
+  assert.deepEqual(places.map((x) => x.hospital_id), [SECOND]);
+  // Not on the website yet, but the administrator and that hospital's desk can filter by this doctor.
+  const filter = async (who: string) => (await api(who, "GET", "/appointments/doctors")).body.some((d: Json) => d.full_name === "Dr. Link Test");
+  assert.deepEqual([await filter("admin"), await filter("reception2"), await filter("reception")], [true, true, false]);
+  assert.equal((await api("sara", "GET", "/appointments/doctors")).status, 403);
+  await db`update doctors set is_active = false where user_id = ${p.id}`;
+});
+
+test("v8: opening hours are edited by an administrator and shown everywhere", async () => {
+  const before = (await api(null, "GET", "/public/config")).body.hours, [h] = await db`select * from hospitals where id = ${SECOND}`;
+  try {
+    assert.equal((await api("manager", "PUT", "/admin/hours", { json: { open: "08:00", close: "21:00", closed_days: [] } })).status, 403);
+    assert.equal((await api("admin", "PUT", "/admin/hours", { json: { open: "21:00", close: "08:00", closed_days: [] } })).status, 422);
+    assert.equal((await api("admin", "PUT", "/admin/hours", { json: { open: "08:30", close: "21:00", closed_days: [5] } })).status, 200);
+    assert.deepEqual((await api(null, "GET", "/public/config")).body.hours, { open: "08:30", close: "21:00", closed_days: [5] });
+    const body = { name: h.name, area_id: h.area_id, address: h.address, phone: h.phone, closed_days: h.closed_days };
+    assert.equal((await api("manager2", "PUT", `/manage/hospitals/${SECOND}`, { json: { ...body, opens: "10:00" } })).status, 422);
+    assert.equal((await api("manager2", "PUT", `/manage/hospitals/${SECOND}`, { json: { ...body, opens: "10:00", closes: "18:00" } })).status, 200);
+    assert.equal((await api("manager2", "PUT", `/manage/hospitals/${SECOND}`, { json: body })).status, 200); // not sent: kept
+    assert.equal((await api(null, "GET", `/public/hospitals/${SECOND}`)).body.opens, "10:00:00");
+  } finally {
+    await db`update app_settings set value = ${db.json(before)} where key = 'hours'`;
+    await db`update hospitals set opens = null, closes = null where id = ${SECOND}`;
+  }
+});
+
+test("v8: a hospital's page is open to administrators and to its own manager only", async () => {
+  for (const path of ["", `/appointments?day=${day(0)}`]) {
+    assert.equal((await api("admin", "GET", `/manage/hospitals/${SECOND}${path}`)).status, 200);
+    assert.equal((await api("manager2", "GET", `/manage/hospitals/${SECOND}${path}`)).status, 200);
+    for (const who of ["manager", "nurse2", "reception2", "sara", "dr.hasan"]) assert.equal((await api(who, "GET", `/manage/hospitals/${SECOND}${path}`)).status, 403, `${who} ${path}`);
+  }
+  const h = await api("manager", "GET", `/manage/hospitals/${HOSPITAL}`);
+  assert.ok(h.body.staff.length && !/@/.test(h.text), "no email addresses");
+});
+
+test("v8: doctors, staff and administrators write to each other; patients cannot reach another patient", async () => {
+  const id = async (who: string) => (await me(who)).id, [sara, ahmed, hasan, nurse, admin] = await Promise.all(["sara", "ahmed", "dr.hasan", "nurse", "admin"].map(id));
+  const ahmedRecord = (await me("ahmed")).patient_id;
+  // Patient to patient: no list, no direct message, no way into the other's thread, and the database refuses it too.
+  for (const role of ["patient", "doctor", "staff", "admin"]) assert.equal((await api("sara", "GET", `/messages/receivers?role=${role}`)).status, 403);
+  assert.equal((await api("sara", "POST", `/direct/${ahmed}`, { json: { text: "hi" } })).status, 403);
+  assert.equal((await api("sara", "GET", "/direct")).status, 403);
+  assert.equal((await api("sara", "POST", `/messages/${ahmedRecord}`, { json: { text: "hi", side: "staff" } })).status, 403);
+  await assert.rejects(db`insert into direct_messages (sender_id, recipient_id, body_enc) values (${sara}, ${ahmed}, 'x')`, /clinic accounts/);
+  // Staff reach a patient through the patient's thread, never through direct messages.
+  assert.equal((await api("nurse", "POST", `/direct/${sara}`, { json: { text: "hi" } })).status, 404);
+  assert.equal((await api("auditor", "GET", "/direct")).status, 403);
+
+  const list = async (who: string, role: string, q = "") => (await api(who, "GET", `/messages/receivers?role=${role}&q=${q}`)).body;
+  assert.ok((await list("nurse", "doctor", "Hasan")).some((x: Json) => x.id === hasan));
+  assert.ok((await list("dr.hasan", "staff")).every((x: Json) => ["nurse", "receptionist"].includes(x.role)));
+  assert.equal((await list("nurse", "doctor", "%25")).length, 0); // a wildcard is only text
+  assert.ok((await list("nurse2", "patient")).every((x: Json) => x.id !== ahmedRecord)); // another hospital's patient
+  try {
+    assert.equal((await api("nurse", "POST", `/direct/${hasan}`, { json: { text: "Room 3 is free" } })).status, 201);
+    assert.equal((await api("dr.hasan", "GET", "/direct")).body.find((x: Json) => x.id === nurse).unread, 1);
+    assert.ok((await api("dr.hasan", "GET", "/me/notifications")).body.some((n: Json) => n.key.startsWith("direct:")));
+    const talk = (await api("dr.hasan", "GET", `/direct/${nurse}`)).body;
+    assert.deepEqual([talk.messages.at(-1).body, talk.messages.at(-1).mine, talk.can_send], ["Room 3 is free", false, true]);
+    assert.doesNotMatch((await db`select body_enc from direct_messages order by id desc limit 1`)[0].body_enc, /Room/);
+    assert.ok((await api("admin", "GET", `/direct/${nurse}`)).body.messages.length === 0); // an administrator cannot read it
+
+    // Privacy is checked in the list and again when sending.
+    assert.equal((await privacy("dr.hasan", "admin_only")).status, 200);
+    await db`delete from direct_messages`;
+    assert.ok(!(await list("nurse", "doctor", "Hasan")).some((x: Json) => x.id === hasan));
+    assert.equal((await api("nurse", "POST", `/direct/${hasan}`, { json: { text: "hi" } })).status, 403);
+    assert.equal((await api("admin", "POST", `/direct/${hasan}`, { json: { text: "hi" } })).status, 201);
+    assert.equal((await api("dr.hasan", "POST", `/direct/${nurse}`, { json: { text: "Question" } })).status, 201);
+    assert.equal((await api("nurse", "POST", `/direct/${hasan}`, { json: { text: "Answer" } })).status, 201); // an answer is allowed
+    assert.equal((await api("nurse", "POST", `/direct/${hasan}`, { json: { text: "More" } })).status, 403);
+    await privacy("dr.hasan", "care_team");
+    assert.equal((await api("nurse", "POST", `/direct/${hasan}`, { json: { text: "hi" } })).status, 201); // same hospital
+    assert.equal((await api("nurse2", "POST", `/direct/${hasan}`, { json: { text: "hi" } })).status, (await db`select 1 from doctor_hospitals x join doctors d on d.id = x.doctor_id where d.user_id = ${hasan} and x.hospital_id = ${SECOND} and x.is_active`).length ? 201 : 403);
+    await privacy("admin", "admin_only");
+    assert.equal((await api("nurse", "POST", `/direct/${admin}`, { json: { text: "hi" } })).status, 403);
+  } finally {
+    await privacy("dr.hasan", "everyone");
+    await privacy("admin", "everyone");
+    await db`delete from direct_messages`;
+  }
+});
+
+test("v8: messaging privacy holds in patient threads, but never for an emergency or an answer", async () => {
+  const sara = (await me("sara")).patient_id, contact = (await api("sara", "GET", "/me/contacts")).body.find((c: Json) => c.side === "doctor" && c.available);
+  const [owner] = await db`select split_part(u.email, '@', 1) as name from users u join doctors d on d.user_id = u.id where d.id = ${contact.doctor_id}`;
+  const ask = (text: string) => api("sara", "POST", `/messages/${sara}`, { json: { text, side: "doctor", doctor_id: contact.doctor_id } });
+  try {
+    await db`update messages set answered_at = now() where patient_id = ${sara} and from_patient`;
+    await privacy(owner.name, "care_team");
+    assert.equal((await api("sara", "GET", "/me/contacts")).body.find((c: Json) => c.doctor_id === contact.doctor_id)?.available ?? false, false);
+    assert.equal((await ask("When should I come?")).status, 403);
+    const urgent = await ask("I have severe chest pain and cannot breathe");
+    assert.equal(urgent.status, 201);
+    assert.match(urgent.body.warning, /999/);
+    await privacy("sara", "admin_only");
+    assert.equal((await api("nurse", "POST", `/messages/${sara}`, { json: { text: "hi" } })).status, 403);
+    assert.ok(!(await api("nurse", "GET", "/messages/receivers?role=patient")).body.some((p: Json) => p.id === sara));
+    assert.equal((await api("sara", "POST", `/messages/${sara}`, { json: { text: "Where do I park?", side: "staff", hospital_id: HOSPITAL } })).status, 201);
+    assert.equal((await api("nurse", "POST", `/messages/${sara}`, { json: { text: "Behind the building" } })).status, 201);
+    assert.equal((await api("nurse", "POST", `/messages/${sara}`, { json: { text: "And one more thing" } })).status, 403);
+  } finally {
+    await privacy(owner.name, "everyone");
+    await privacy("sara", "everyone");
+  }
+});
+
+test("v8: the assistant's memory belongs to one account and holds no health information", async () => {
+  const empty = { language: null, hospital_id: null, area_id: null, contact: null };
+  try {
+    assert.equal((await api(null, "GET", "/me/ai-memory")).status, 401);
+    assert.equal((await api("sara", "PUT", "/me/ai-memory", { json: { language: "bn", hospital_id: SECOND, area_id: null, contact: "phone" } })).status, 200);
+    for (const extra of [{ diagnosis: "diabetes" }, { user_id: (await me("ahmed")).id }]) assert.equal((await api("sara", "PUT", "/me/ai-memory", { json: { ...empty, ...extra } })).status, 422);
+    assert.equal((await api("sara", "PUT", "/me/ai-memory", { json: { ...empty, contact: "I have diabetes" } })).status, 422);
+    const { updated_at: _, ...other } = (await api("ahmed", "GET", "/me/ai-memory")).body;
+    assert.deepEqual(other, empty);
+    const start = async (who: string | null) => (await api(who, "POST", "/assistant/conversations", { json: { language: "en" } })).body.messages[0].text;
+    assert.match(await start("sara"), /সহকারী/);
+    assert.match(await start("ahmed"), /assistant/);
+    assert.match(await start(null), /assistant/);
+    const c = await Chat.open("sara"), stolen = await api("ahmed", "GET", `/assistant/conversations/${c.id}/messages`, { headers: c.headers });
+    assert.equal(stolen.status, 403); // even with the token, another account gets nothing
+    assert.equal((await api("sara", "POST", "/me/ai-memory/clear")).status, 200);
+    assert.equal((await api("sara", "GET", "/me/ai-memory")).body.hospital_id, null);
+  } finally { await db`delete from user_ai_memory`; }
+});
+
+test("v8: an administrator merges two records of one patient, and nothing is lost", async () => {
+  const [u] = await db`select id from users where email = 'admin@demo.example.com'`, phone = "01888123456", born = "1985-05-05";
+  const make = async (values: object) => (await db`insert into patients ${db({ full_name: "Merge Test", date_of_birth: born, sex: "female", phone, ...values })} returning id`)[0].id as string;
+  const p = await signUp({ full_name: "Merge Test" });
+  await as(p, "GET", "/me");
+  const desk = await make({ registered_hospital_id: HOSPITAL, address: "Old Road", identity_verified_at: new Date() }), online = await make({ user_id: p.id, registered_hospital_id: SECOND, possible_duplicate_of: desk }), stranger = (await me("ahmed")).patient_id;
+  const d = await doctor("Hasan"), book = async (patient: string, hours: number) => (await db`insert into appointments (patient_id, doctor_id, hospital_id, starts_at, ends_at, serial_no, status) values (${patient}, ${d.id}, ${HOSPITAL}, now() - ${`${hours} hours`}::interval, now() - ${`${hours} hours`}::interval + interval '10 minutes', 900, 'completed') returning id`)[0].id;
+  const visit = await book(online, 24 * 400);
+  const [note] = await db`insert into consultations (appointment_id, patient_id, doctor_id, notes_enc) values (${visit}, ${online}, ${d.id}, 'x') returning id`;
+  const [rx] = await db`insert into prescriptions (consultation_id, patient_id, doctor_id, content_enc, status, signed_at, signed_by, content_sha256) values (${note.id}, ${online}, ${d.id}, 'x', 'signed', now(), ${u.id}, 'x') returning id`;
+  await db`insert into consents (patient_id, kind, granted, policy_version) values (${desk}, 'messaging', false, 't'), (${online}, 'messaging', true, 't')`;
+  await db`insert into messages (patient_id, sender_id, from_patient, body_enc, side) values (${online}, ${p.id}, true, 'x', 'admin')`;
+  const merge = (who: string, keep: string, other: string, confirm = true) => api(who, "POST", `/patients/${keep}/merge`, { json: { other_id: other, confirm } });
+
+  for (const who of ["reception", "nurse", "dr.hasan", "sara", "auditor"]) assert.equal((await merge(who, desk, online)).status, 403, who);
+  assert.equal((await merge("admin", desk, online, false)).status, 422);
+  assert.equal((await merge("admin", desk, stranger)).status, 409); // not marked as duplicates
+  const view = await api("admin", "GET", `/patients/${desk}/compare/${online}`);
+  assert.deepEqual(view.body.map((x: Json) => [x.id, x.visits, x.prescriptions]), [[desk, 0, 0], [online, 1, 1]]);
+  await assert.rejects(db`update prescriptions set patient_id = ${desk} where id = ${rx.id}`, /immutable/);
+
+  // A clash in time stops everything; nothing is half moved.
+  const [a, b] = [await book(desk, 24 * 300), await book(online, 24 * 300).catch(() => null)];
+  if (b === null) await db`insert into appointments (patient_id, doctor_id, hospital_id, starts_at, ends_at, serial_no, status) select ${online}, (select id from doctors where id <> ${d.id} limit 1), hospital_id, starts_at, ends_at, 901, 'completed' from appointments where id = ${a}`;
+  assert.equal((await merge("admin", desk, online)).status, 409);
+  assert.equal((await db`select count(*)::int as n from messages where patient_id = ${online}`)[0].n, 1);
+  await db`update appointments set status = 'cancelled' where id = ${a}`;
+
+  const done = await merge("admin", desk, online);
+  assert.equal(done.status, 200, done.text);
+  for (const table of ["appointments", "messages", "prescriptions", "consultations", "consents"]) assert.equal((await db`select count(*)::int as n from ${db(table)} where patient_id = ${online}`)[0].n, 0, table);
+  assert.equal((await db`select patient_id from prescriptions where id = ${rx.id}`)[0].patient_id, desk);
+  const [kept] = await db`select * from patients where id = ${desk}`, [gone] = await db`select * from patients where id = ${online}`;
+  assert.deepEqual([kept.user_id, kept.address, kept.identity_verified_at], [p.id, "Old Road", null]); // whoever signs in must prove who they are again
+  assert.deepEqual([gone.merged_into, gone.user_id, gone.full_name], [desk, null, "Merge Test"]);
+  assert.equal((await db`select granted from consents where patient_id = ${desk} and kind = 'messaging' order by id desc limit 1`)[0].granted, false);
+  assert.equal((await as(p, "GET", "/me")).body.patient_id, desk);
+  assert.equal((await api("admin", "GET", "/patients?q=Merge Test")).body.filter((x: Json) => [desk, online].includes(x.id)).length, 1);
+  assert.equal((await api("admin", "GET", `/patients/${online}`)).body.patient.merged_into, desk);
+  assert.equal((await api("reception2", "GET", `/patients/${desk}`)).status, 200); // the hospital that registered the other record still knows her
+  assert.equal((await api("admin", "POST", "/appointments", { json: { doctor_id: d.id, hospital_id: HOSPITAL, starts_at: await freeSlot(d.id, 30), patient_id: online } })).status, 409);
+  assert.equal((await merge("admin", desk, online)).status, 409);
+  const [log] = await db`select meta from audit_logs where action = 'patient.merged' and entity_id = ${desk}`;
+  assert.deepEqual([log.meta.merged, log.meta.moved.prescriptions, log.meta.login_moved], [online, 1, true]);
 });
 
 test("deleting the demo data removes what was made with it and nothing else", async () => {

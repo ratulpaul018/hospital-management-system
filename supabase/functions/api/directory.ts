@@ -9,7 +9,7 @@ export const listed = (tx: Tx) => tx`d.is_active and d.licence_checked_at is not
 
 /** One row for each doctor and hospital. */
 export const places = (tx: Tx, s: Search = {}) => tx`
-  select d.id as doctor_id, h.id as hospital_id, h.name as hospital, h.address, a.name as area, a.city, c.name as country, c.code as country_code, c.currency,
+  select d.id as doctor_id, h.id as hospital_id, h.name as hospital, h.address, a.id as area_id, a.name as area, a.city, c.name as country, c.code as country_code, c.currency,
     h.timezone, h.online_booking, h.closed_days, dh.fee, coalesce(nullif(dh.reception_phone, ''), h.phone) as reception_phone
   from doctor_hospitals dh join doctors d on d.id = dh.doctor_id join hospitals h on h.id = dh.hospital_id
     join areas a on a.id = h.area_id join countries c on c.code = a.country_code

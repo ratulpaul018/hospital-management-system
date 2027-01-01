@@ -36,6 +36,32 @@ endpoint(me, "PUT", "/me/language", { access: "signed-in", body: z.object({ lang
   return { ok: true };
 });
 
+endpoint(me, "PUT", "/me/message-privacy", { access: ["patient", "doctor", "receptionist", "nurse", "admin"], body: z.object({ who: z.enum(["everyone", "care_team", "admin_only"]) }) }, async ({ tx, user, body }) => {
+  await tx`update users set message_privacy = ${body.who} where id = ${user.id}`;
+  await audit(tx, user, "messaging.privacy_changed", "user", user.id, { who: body.who });
+  return { ok: true };
+});
+
+/** What the assistant remembers about this person. Every query uses the id from the verified token, never one from the request.
+ * The schema is strict and has no free text, so nothing about health can be saved. */
+const AiMemory = z.strictObject({ language: z.enum(["en", "bn"]).nullable(), hospital_id: z.uuid().nullable(), area_id: z.number().int().nullable(), contact: z.enum(["phone", "message", "email"]).nullable() });
+endpoint(me, "GET", "/me/ai-memory", { access: "signed-in" }, async ({ tx, user }) =>
+  await one(tx`select language, hospital_id, area_id, contact, updated_at from user_ai_memory where user_id = ${user.id}`) ?? { language: null, hospital_id: null, area_id: null, contact: null, updated_at: null });
+
+endpoint(me, "PUT", "/me/ai-memory", { access: "signed-in", body: AiMemory }, async ({ tx, user, body: b }) => {
+  if (b.hospital_id && !await one(tx`select 1 from hospitals where id = ${b.hospital_id} and is_active and verified_at is not null`)) throw new ApiError(422, "Choose a hospital from the list.");
+  if (b.area_id && !await one(tx`select 1 from areas where id = ${b.area_id}`)) throw new ApiError(422, "Choose an area.");
+  await tx`insert into user_ai_memory ${tx({ user_id: user.id, ...b })} on conflict (user_id) do update set language = excluded.language, hospital_id = excluded.hospital_id, area_id = excluded.area_id, contact = excluded.contact, updated_at = now()`;
+  await audit(tx, user, "ai_memory.saved", "user", user.id);
+  return { ok: true };
+});
+
+endpoint(me, "POST", "/me/ai-memory/clear", { access: "signed-in" }, async ({ tx, user }) => {
+  await tx`delete from user_ai_memory where user_id = ${user.id}`;
+  await audit(tx, user, "ai_memory.cleared", "user", user.id);
+  return { ok: true };
+});
+
 /** Sign-in happens at Supabase Auth, so the website reports it here for the audit log. Each session is recorded once. */
 endpoint(me, "POST", "/me/session", { access: "signed-in", body: z.object({ event: z.enum(["signed_in", "signed_out"]), session: z.string().regex(/^[0-9a-f-]{8,40}$/i) }), limit: ({ user }) => rateLimit("session", user!.id, 60, 3600) }, async ({ tx, user, body }) => {
   const action = `account.${body.event}`;
@@ -46,8 +72,8 @@ endpoint(me, "POST", "/me/session", { access: "signed-in", body: z.object({ even
 
 const Profile = z.object({
   full_name: z.string().min(2).max(120), date_of_birth: z.iso.date(), sex: z.enum(["female", "male", "other"]),
-  phone: z.string().max(30).refine(isMobile, "Enter a mobile number: 01XXXXXXXXX, or + and the country code.").transform(mobile), address: z.string().max(300).default(""),
-  blood_group: z.string().max(5).default(""), emergency_contact: z.string().max(120).refine(isContact, "Emergency contact needs one mobile number: 01XXXXXXXXX, or + and the country code.").default(""),
+  phone: z.string().max(30).refine(isMobile, "Enter an 11-digit Bangladesh mobile number starting with 01 (01XXXXXXXXX).").transform(mobile), address: z.string().max(300).default(""),
+  blood_group: z.string().max(5).default(""), emergency_contact: z.string().max(120).refine(isContact, "Emergency contact needs one 11-digit mobile number starting with 01.").default(""),
   privacy: z.literal(true), ai_processing: z.boolean().default(false), messaging: z.boolean().default(false),
 });
 endpoint(me, "PUT", "/me/profile", { access: ["patient"], body: Profile }, async ({ tx, user, body: b }) => {
@@ -84,24 +110,25 @@ endpoint(me, "PUT", "/me/profile", { access: ["patient"], body: Profile }, async
 });
 
 /** A person waiting for doctor access sends their licence for an administrator to check. */
-const Licence = z.object({ specialty_id: z.coerce.number().int(), licence_number: z.string().trim().min(2).max(60), licence_country: z.string().length(2) });
+const Licence = z.object({ specialty_id: z.coerce.number().int(), licence_number: z.string().trim().min(2).max(60), licence_country: z.string().length(2), hospital_id: z.uuid().nullable() });
 endpoint(me, "POST", "/me/licence", { access: ["patient"], limit: ({ user }) => rateLimit("licence", user!.id, 10, 3600) }, async ({ tx, user, c }) => {
   if (user.access_request?.requested !== "doctor" || user.access_request.status !== "pending") throw new ApiError(409, "Only a waiting doctor sign-up can send a licence.");
   const form = await readForm(c);
-  const b = await parse(Licence, Object.fromEntries(["specialty_id", "licence_number", "licence_country"].map((k) => [k, form.get(k)])));
+  const b = await parse(Licence, { ...Object.fromEntries(["specialty_id", "licence_number", "licence_country"].map((k) => [k, form.get(k)])), hospital_id: form.get("hospital_id") || null });
+  if (b.hospital_id && !await one(tx`select 1 from hospitals where id = ${b.hospital_id} and is_active and verified_at is not null`)) throw new ApiError(422, "Choose a hospital from the list.");
   if (!await one(tx`select 1 from specialties where id = ${b.specialty_id}`) || !await one(tx`select 1 from countries where code = ${b.licence_country}`)) throw new ApiError(422, "Choose a specialty and a country.");
   const file = await readFile(form);
   const mime = file && fileType(file.data);
   if (file && !mime) throw new ApiError(415, "Only PDF, PNG and JPEG files are accepted.");
   if (file && file.data.length > 3 * 1024 * 1024) throw new ApiError(413, "The proof must be smaller than 3 MB.");
-  await tx`update access_requests set specialty_id = ${b.specialty_id}, licence_number = ${b.licence_number}, licence_country = ${b.licence_country} where user_id = ${user.id}`;
+  await tx`update access_requests set specialty_id = ${b.specialty_id}, licence_number = ${b.licence_number}, licence_country = ${b.licence_country}, hospital_id = ${b.hospital_id} where user_id = ${user.id}`;
   if (file) await tx`update access_requests set proof_enc = ${bytesValue(tx, await encBytes(file.data))}, proof_name = ${file.name}, proof_mime = ${mime!} where user_id = ${user.id}`;
   await audit(tx, user, "licence.submitted", "user", user.id);
   return { ok: true };
 });
 
 endpoint(me, "GET", "/me/licence", { access: ["patient"] }, async ({ tx, user }) =>
-  await one(tx`select specialty_id, licence_number, licence_country, proof_name from access_requests where user_id = ${user.id}`) ?? {});
+  await one(tx`select specialty_id, licence_number, licence_country, hospital_id, proof_name from access_requests where user_id = ${user.id}`) ?? {});
 
 const codeHash = (userId: string, code: string) => createHmac("sha256", config.encryptionKey).update(`${userId}:${code}`).digest("hex");
 
@@ -183,6 +210,7 @@ endpoint(me, "GET", "/me/notifications", { access: "signed-in" }, async ({ tx, u
   if (["receptionist", "nurse"].includes(user.role) && (n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from tasks where status = 'open' and (hospital_id is null or hospital_id = ${user.hospital_id}::uuid)`))) add(`tasks:${n}:${last}`, `${n} open task(s)`, `${n}টি কাজ বাকি`, "/app/tasks", false, n);
   if (user.role !== "auditor" && (n = await count(tx`select count(*) as n, max(id) as last from messages where from_patient and read_at is null
       and ${user.role === "doctor" ? tx`side = 'doctor' and doctor_id = ${user.doctor_id}` : user.role === "admin" ? tx`side = 'admin'` : tx`side = 'staff' and hospital_id = ${user.hospital_id}::uuid`}`))) add(`messages:${n}:${last}`, `${n} unread message(s)`, `${n}টি অপঠিত বার্তা`, "/app/messages", false, n);
+  if (user.role !== "auditor" && (n = await count(tx`select count(*) as n, max(id) as last from direct_messages where recipient_id = ${user.id} and read_at is null`))) add(`direct:${n}:${last}`, `${n} message(s) from colleagues`, `সহকর্মীদের ${bnNumber(n)}টি বার্তা`, "/app/messages", false, n);
   if (user.role === "admin") {
     // Administrators do not read cases, but they are told that some are waiting.
     if ((n = await count(tx`select count(*) as n, max(ref) as last from escalations where status = 'open'`))) add(`cases:${n}:${last}`, `${n} open clinical case(s)`, `${n}টি খোলা ক্লিনিক্যাল কেস`, "/app", true, n);

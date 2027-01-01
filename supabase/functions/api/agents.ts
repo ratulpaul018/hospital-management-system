@@ -136,7 +136,13 @@ async function receptionist(s: Turn): Promise<Reply> {
   return { reply: say(s.lang, first ? "handoff" : "waiting"), quick: [button(say(s.lang, "resume"), "go:resume")] };
 }
 
+/** The signed-in person's own saved choices: administrative only, read by their id, and never sent to the language model. */
+const remembered = async (s: Turn): Promise<Row | null> => s.user ? await one(s.tx`select hospital_id, area_id, contact from user_ai_memory where user_id = ${s.user.id}`) : null;
+const CONTACT: Record<string, string> = { phone: "prefers a phone call", message: "prefers a message", email: "prefers email" };
+
 async function createTask(s: Turn, kind: string, title: string): Promise<void> {
+  const contact = (await remembered(s))?.contact;
+  if (contact) title = `${title} (${CONTACT[contact]})`;
   const hospitalId = await patientHospital(s.tx, s.user?.patient_id ?? null);
   const task = await one(s.tx`insert into tasks (kind, title, patient_id, conversation_id, hospital_id) values (${kind}, ${title}, ${s.user?.patient_id ?? null}, ${s.conv.id}, ${hospitalId}) returning id`);
   await notifyStaff(s.tx, ["receptionist"], "staff_task", `task:${task.id}`, { title }, hospitalId);
@@ -216,7 +222,13 @@ async function appointment(s: Turn): Promise<Reply> {
   }
 
   allow("appointment", "read_directory");
-  const doctors = await directory(tx, {}, false);
+  const doctors = await directory(tx, {}, false), liked = await remembered(s);
+  // The person's usual hospital or area comes first. They still choose.
+  const near = (p: Row) => liked?.hospital_id && p.hospital_id === liked.hospital_id ? 0 : liked?.area_id && p.area_id === liked.area_id ? 1 : 2;
+  if (liked) {
+    for (const d of doctors) d.places.sort((a: Row, b: Row) => near(a) - near(b));
+    doctors.sort((a, b) => near(a.places[0]) - near(b.places[0]));
+  }
   const specialties = (await tx`select * from specialties order by id`).filter((sp) => doctors.some((d) => d.specialty_id === sp.id));
   if (action === "go:book") for (const k of Object.keys(flow) as (keyof Flow)[]) delete flow[k];
   if (kind === "restart") {
@@ -258,7 +270,7 @@ async function appointment(s: Turn): Promise<Reply> {
       delete flow.slot;
       return {
         reply: `${asking ? `${sittingHours(s, [doctor])}\n\n` : ""}${either(s, `At which hospital would you like to see ${doctor.full_name}?`, `কোন হাসপাতালে ${doctor.full_name}-কে দেখাবেন?`)}`,
-        quick: doctor.places.map((p: Row) => button(`${p.hospital}, ${p.area}`, `place:${p.hospital_id}`)),
+        quick: doctor.places.map((p: Row) => button(`${p.hospital}, ${p.area}${near(p) === 0 ? either(s, " (your usual)", " (আপনার পছন্দের)") : ""}`, `place:${p.hospital_id}`)),
       };
     }
     if (flow.slot) return await finishBooking(s, flow, doctor, place, kind === "confirm" && value === "yes");
@@ -320,6 +332,8 @@ async function finishBooking(s: Turn, flow: Flow, doctor: Row, place: Row, confi
   try {
     const a = await book(s.tx, s.user!, { patientId: s.user!.patient_id!, doctorId: doctor.id, hospitalId: place.hospital_id, startsAt: when, source: "assistant" });
     delete s.memory.flow;
+    // The first hospital booked in the chat becomes the usual one. The person sees it in Settings and can change or clear it.
+    await s.tx`insert into user_ai_memory (user_id, hospital_id) values (${s.user!.id}, ${place.hospital_id}) on conflict (user_id) do nothing`;
     return {
       reply: say(s.lang, "booked", { doctor: named, when: whenText(when, place.timezone), serial: a.serial_no }),
       links: [{ label: say(s.lang, "open_intake"), href: "/app/intake" }],
