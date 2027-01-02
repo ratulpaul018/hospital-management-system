@@ -274,6 +274,14 @@ endpoint(comms, "POST", "/conversations/:id/close", { access: CHAT_STAFF }, asyn
 
 // ---------- escalations and tasks ----------
 const CLINICIANS = ["doctor" as const, "nurse" as const];
+/** For administrators and the front desk: that a case exists and where it stands. No patient, message or clinical detail. */
+endpoint(comms, "GET", "/escalations/summary", { access: ["admin", "receptionist"] }, async ({ tx, user, c }) => {
+  const { status } = await parse(z.object({ status: z.enum(["active", "resolved"]).default("active") }), c.req.query());
+  return await tx`select e.id, e.ref, e.urgency, e.status, e.created_at, h.name as hospital from escalations e left join hospitals h on h.id = e.hospital_id
+    where (e.status = 'resolved') = ${status === "resolved"} ${user.role === "admin" ? tx`` : tx`and (e.hospital_id is null or e.hospital_id = ${user.hospital_id}::uuid)`}
+    order by e.created_at desc limit 100`;
+});
+
 endpoint(comms, "GET", "/escalations", { access: CLINICIANS }, async ({ tx, user, c }) => {
   const { status } = await parse(z.object({ status: z.enum(["active", "resolved"]).default("active") }), c.req.query());
   const list = await tx`select e.*, e.acknowledged_by = ${user.id} as mine, p.full_name as patient, p.phone, a.full_name as acknowledged_name from escalations e

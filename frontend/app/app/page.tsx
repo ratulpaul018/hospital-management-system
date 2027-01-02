@@ -23,7 +23,8 @@ const SIDE = "mt-5 grid gap-5 xl:grid-cols-[minmax(0,1fr)_300px]";
 
 function PatientHome() {
   const { t, lang, me, fmt, api, zone } = useApp(); const [err, setErr] = useState("");
-  const { data: appts, error: ae, reload } = useLoad<Row[]>("/appointments"); const { data: notes, error: ne, reload: rn } = useLoad<Row[]>("/me/notifications");
+  const { data: appts, error: ae, reload } = useLoad<Row[]>("/appointments"); const { data: feed, error: ne, reload: rn } = useLoad<Row[]>("/me/notifications");
+  const notes = feed?.filter((n) => !n.key.startsWith("e:")) ?? feed; // the reminders card lists things to do, not past events
   const cancelling = useCancel(reload);
   useEffect(() => { addEventListener("notes-read", rn); return () => removeEventListener("notes-read", rn); }, [rn]);
   const { data: rec, error: re } = useLoad(me?.patient_id ? `/patients/${me.patient_id}` : null);

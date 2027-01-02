@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useApp, useLoad, type Row } from "@/lib/app";
 import { AppHead } from "@/components/pills";
 import { ROLE } from "@/lib/labels";
@@ -9,7 +10,9 @@ const SIDES: Record<string, [string, string]> = { doctor: ["", "Doctor"], staff:
 /** New message, step one: who is it for? Patients never see "Patient" here, and the server refuses it as well. */
 const FIND: Record<string, [string, string]> = { "": ["", "Find a patient, staff or doctor"], patient: ["Patient", "Find a patient"], doctor: ["Doctor", "Find a doctor"], staff: ["Staff", "Find a staff member"], admin: ["Administrator", "Find an administrator"] };
 const keyOf = (c: Row) => c.doctor_id ?? c.hospital_id ?? c.side;
-export default function Messages() {
+export default function Messages() { return <Suspense fallback={null}><Threads /></Suspense>; }
+function Threads() {
+  const params = useSearchParams();
   const { t, me, api, fmt, emergency } = useApp(); const patient = me!.role === "patient"; const [pid, setPid] = useState(me!.patient_id ?? ""); const [to, setTo] = useState(""); const [text, setText] = useState(""); const [err, setErr] = useState(""); const [warn, setWarn] = useState("");
   const [did, setDid] = useState(""); const [role, setRole] = useState(""); const [find, setFind] = useState(""); const [ask, setAsk] = useState(false); const [name, setName] = useState(""); const [slow, setSlow] = useState("");
   useEffect(() => { const x = setTimeout(() => setSlow(name.trim()), 300); return () => clearTimeout(x); }, [name]);
@@ -17,7 +20,7 @@ export default function Messages() {
   const { data: threads, reload: rt } = useLoad<Row[]>(patient ? null : "/messages", 20000); const { data: direct, reload: rd } = useLoad<Row[]>(patient ? null : "/direct", 20000); const { data: contacts, error: ce, reload: rc } = useLoad<Row[]>(patient && pid ? "/me/contacts" : null, 20000);
   const who = contacts?.find((c) => keyOf(c) === to), query = who ? `?side=${who.side}${who.doctor_id ? `&doctor_id=${who.doctor_id}` : ""}${who.hospital_id ? `&hospital_id=${who.hospital_id}` : ""}` : "", path = did ? `/direct/${did}` : pid && (!patient || who) ? `/messages/${pid}${query}` : null;
   const { data: got, error, reload } = useLoad(path, 10000), talk: Row = did ? got : null, data: Row[] | null = did ? got?.messages ?? null : got; const end = useRef<HTMLDivElement>(null);
-  useEffect(() => { const p = new URLSearchParams(location.search); if (patient) setTo(p.get("to") ?? ""); else setPid(p.get("patient") ?? ""); }, [patient]);
+  useEffect(() => { if (patient) setTo(params.get("to") ?? ""); else { setPid(params.get("patient") ?? ""); setDid(params.get("with") ?? ""); } }, [patient, params]);
   useEffect(() => { if (!to && contacts?.length) setTo(keyOf([...contacts].sort((a, b) => b.unread - a.unread || String(b.last_at ?? "").localeCompare(String(a.last_at ?? "")))[0])); }, [to, contacts]);
   const n = data?.length; useEffect(() => { end.current?.scrollIntoView({ block: "nearest" }); }, [n]);
   const pick = (f: () => void) => { f(); setWarn(""); setErr(""); };

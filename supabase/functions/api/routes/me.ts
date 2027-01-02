@@ -171,6 +171,8 @@ endpoint(me, "GET", "/me/notifications", { access: "signed-in" }, async ({ tx, u
   // A key names what the notification is about. New facts give a new key, so it shows as unread again.
   const add = (key: string, text: string, text_bn: string, href: string, urgent = false, count = 1) => out.push({ key, text, text_bn, href, urgent, read: false, count });
   const done = async () => {
+    // One entry for each event, newest first. A patient without a profile has none yet.
+    for (const e of await tx`select id, body, body_bn, href, urgent from app_notifications where user_id = ${user.id} order by id desc limit 40`) add(`e:${e.id}`, e.body, e.body_bn, e.href, e.urgent);
     const seen = new Set((await tx`select key from notification_reads where user_id = ${user.id} and key = any(${out.map((n) => n.key)})`).map((r) => r.key));
     return out.map((n) => ({ ...n, read: seen.has(n.key) }));
   };
@@ -195,7 +197,10 @@ endpoint(me, "GET", "/me/notifications", { access: "signed-in" }, async ({ tx, u
     const docs = await one(tx`select count(*) as n, max(created_at) as last from documents where patient_id = ${pid} and shared_with_patient and viewed_at is null`);
     if (docs.n) add(`reports:${docs.n}:${docs.last.getTime()}`, `New report available (${docs.n})`, `নতুন রিপোর্ট (${bnNumber(docs.n)})`, "/app/records", false, docs.n);
     const mail = await one(tx`select count(*) as n, max(id) as last from messages where patient_id = ${pid} and not from_patient and read_at is null`);
-    if (mail.n) add(`messages:${mail.last}`, `${mail.n} unread message(s)`, `${bnNumber(mail.n)}টি অপঠিত বার্তা`, "/app/messages", false, mail.n);
+    if (mail.n) {
+      const t = await one(tx`select side, doctor_id, hospital_id from messages where id = ${mail.last}`);
+      add(`messages:${mail.last}`, `${mail.n} unread message(s)`, `${bnNumber(mail.n)}টি অপঠিত বার্তা`, `/app/messages?to=${t.doctor_id ?? t.hospital_id ?? t.side}`, false, mail.n);
+    }
     const asked = await one(tx`select appointment_id from check_ins where patient_id = ${pid} and answer is null and asked_at > now() - interval '7 days' order by asked_at desc limit 1`);
     if (asked) add(`checkin:${asked.appointment_id}`, "Tell us how you are after your visit", "ভিজিটের পর কেমন আছেন জানান", "/app/care", true);
     for (const f of await tx`select id, due_date from follow_ups where patient_id = ${pid} and status = 'pending' and due_date <= current_date + 14`) {
@@ -204,16 +209,22 @@ endpoint(me, "GET", "/me/notifications", { access: "signed-in" }, async ({ tx, u
     }
     return await done();
   }
-  if (["doctor", "nurse"].includes(user.role) && (n = await count(tx`select count(*) as n, max(ref) as last from escalations e where status = 'open' and ${caseScope(tx, user)}`))) {
+  if (["doctor", "nurse"].includes(user.role) && (n = await count(tx`select count(*) as n, max(ref) as last from escalations e where status = 'open' and ${caseScope(tx, user)} and not exists (select 1 from app_notifications an where an.user_id = ${user.id} and an.dedupe_key = 'esc:' || e.id)`))) {
     add(`cases:${n}:${last}`, `${n} open clinical case(s)`, `${n}টি খোলা ক্লিনিক্যাল কেস`, "/app/escalations", true, n);
   }
   if (["receptionist", "nurse"].includes(user.role) && (n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from tasks where status = 'open' and (hospital_id is null or hospital_id = ${user.hospital_id}::uuid)`))) add(`tasks:${n}:${last}`, `${n} open task(s)`, `${n}টি কাজ বাকি`, "/app/tasks", false, n);
-  if (user.role !== "auditor" && (n = await count(tx`select count(*) as n, max(id) as last from messages where from_patient and read_at is null
-      and ${user.role === "doctor" ? tx`side = 'doctor' and doctor_id = ${user.doctor_id}` : user.role === "admin" ? tx`side = 'admin'` : tx`side = 'staff' and hospital_id = ${user.hospital_id}::uuid`}`))) add(`messages:${n}:${last}`, `${n} unread message(s)`, `${n}টি অপঠিত বার্তা`, "/app/messages", false, n);
-  if (user.role !== "auditor" && (n = await count(tx`select count(*) as n, max(id) as last from direct_messages where recipient_id = ${user.id} and read_at is null`))) add(`direct:${n}:${last}`, `${n} message(s) from colleagues`, `সহকর্মীদের ${bnNumber(n)}টি বার্তা`, "/app/messages", false, n);
+  const mine = () => user.role === "doctor" ? tx`side = 'doctor' and doctor_id = ${user.doctor_id}` : user.role === "admin" ? tx`side = 'admin'` : tx`side = 'staff' and hospital_id = ${user.hospital_id}::uuid`;
+  if (user.role !== "auditor" && (n = await count(tx`select count(*) as n, max(id) as last from messages where from_patient and read_at is null and ${mine()}`))) {
+    const t = await one(tx`select patient_id from messages where id = ${last}`);
+    add(`messages:${n}:${last}`, `${n} unread message(s)`, `${n}টি অপঠিত বার্তা`, `/app/messages?patient=${t.patient_id}`, false, n);
+  }
+  if (user.role !== "auditor" && (n = await count(tx`select count(*) as n, max(id) as last from direct_messages where recipient_id = ${user.id} and read_at is null`))) {
+    const t = await one(tx`select sender_id from direct_messages where id = ${last}`);
+    add(`direct:${n}:${last}`, `${n} message(s) from colleagues`, `সহকর্মীদের ${bnNumber(n)}টি বার্তা`, `/app/messages?with=${t.sender_id}`, false, n);
+  }
   if (user.role === "admin") {
     // Administrators do not read cases, but they are told that some are waiting.
-    if ((n = await count(tx`select count(*) as n, max(ref) as last from escalations where status = 'open'`))) add(`cases:${n}:${last}`, `${n} open clinical case(s)`, `${n}টি খোলা ক্লিনিক্যাল কেস`, "/app", true, n);
+    if ((n = await count(tx`select count(*) as n, max(ref) as last from escalations e where status = 'open' and not exists (select 1 from app_notifications an where an.user_id = ${user.id} and an.dedupe_key = 'esc:' || e.id)`))) add(`cases:${n}:${last}`, `${n} open clinical case(s)`, `${n}টি খোলা ক্লিনিক্যাল কেস`, "/app/escalations", true, n);
     if ((n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from access_requests where status = 'pending'`))) add(`access:${n}:${last}`, `${n} sign-up(s) waiting for approval`, `${n}টি সাইন-আপ অনুমোদনের অপেক্ষায়`, "/app/users", true, n);
     if ((n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from outbox_events where status = 'dead'`))) add(`dead:${n}:${last}`, `${n} notification(s) could not be delivered`, `${n}টি নোটিফিকেশন পাঠানো যায়নি`, "/app/automation", true, n);
     if ((n = await count(tx`select count(*) as n, extract(epoch from max(created_at))::text as last from kb_documents where status = 'pending'`))) add(`approvals:${n}:${last}`, `${n} document(s) waiting for approval`, `${n}টি ডকুমেন্ট অনুমোদনের অপেক্ষায়`, "/app/knowledge", false, n);
