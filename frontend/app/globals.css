@@ -14,6 +14,9 @@ body { background: linear-gradient(110deg, var(--bg1), var(--bg2)); color: var(-
 /* The design's two gradients. "grad-text" ends darker, so white text stays readable along its whole width. */
 .grad { background-image: linear-gradient(100deg, #123c46, #1d7466 55%, #2bb185); }
 .grad-text { background-image: linear-gradient(100deg, #123c46, #1a7a60); }
+/* The chosen date in the booking calendar: dark on light, and light on dark. */
+.picked-day { background: #0f5f57; color: #fff; }
+.dark .picked-day { background: #5eead4; color: #06302c; }
 .grad-deep { background-image: linear-gradient(150deg, #064e3b, #0f766e); }
 .grad-side { background-image: linear-gradient(170deg, #123a44, #1d665b 60%, #257d69); }
 button, [role="button"], select, summary { cursor: pointer; }

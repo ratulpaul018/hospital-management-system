@@ -12,7 +12,7 @@ import { provider } from "../llm.ts";
 import { notifyAccount } from "../notify.ts";
 import { addTimeOff, whenText } from "../scheduling.ts";
 import { myHospital } from "../scope.ts";
-import { Profile, saveProfile } from "./hospitals.ts";
+import { ClosedDays, Profile, saveProfile, Time } from "./hospitals.ts";
 
 export const admin = new Hono();
 const ADMIN = ["admin" as const];
@@ -21,10 +21,10 @@ const ADMIN = ["admin" as const];
 endpoint(admin, "GET", "/admin/users", { access: ADMIN }, ({ tx }) =>
   tx`select u.id, u.email, u.full_name, u.role, u.is_active, u.created_at, d.id as doctor_id, d.full_name as doctor_profile, l.last_sign_in_at,
       r.requested, r.status as request_status, r.created_at as requested_at, m.hospital_id, h.name as hospital, coalesce(m.is_manager, false) as is_manager,
-      r.licence_number, r.licence_country, r.proof_name, sp.name as requested_specialty
+      r.licence_number, r.licence_country, r.proof_name, sp.name as requested_specialty, r.hospital_id as requested_hospital_id, rh.name as requested_hospital
     from users u left join doctors d on d.user_id = u.id left join auth.users l on l.id = u.id
       left join hospital_members m on m.user_id = u.id left join hospitals h on h.id = m.hospital_id
-      left join access_requests r on r.user_id = u.id left join specialties sp on sp.id = r.specialty_id order by (r.status = 'pending') is true desc, (u.role = 'patient'), u.role, u.email limit 1000`);
+      left join access_requests r on r.user_id = u.id left join specialties sp on sp.id = r.specialty_id left join hospitals rh on rh.id = r.hospital_id order by (r.status = 'pending') is true desc, (u.role = 'patient'), u.role, u.email limit 1000`);
 
 /** Supabase Auth creates the login and emails the invitation. This is the only place that uses the secret key. */
 async function inviteLogin(email: string, fullName: string): Promise<string> {
@@ -70,7 +70,7 @@ endpoint(admin, "POST", "/admin/users", { access: ADMIN, body: Invite, status: 2
 const Decision = z.discriminatedUnion("approve", [z.object({ approve: z.literal(true), role: StaffRole, licence_checked: z.boolean().default(false), ...Where }), z.object({ approve: z.literal(false) })]);
 endpoint(admin, "POST", "/admin/users/:id/decision", { access: ADMIN, body: Decision }, async ({ tx, user, id, body: b }) => {
   const r = await one(tx`update access_requests set status = ${b.approve ? "approved" : "rejected"}, decided_at = now(), decided_by = ${user.id}
-    where user_id::text = ${id} and status = 'pending' returning requested, specialty_id, licence_number, licence_country`);
+    where user_id::text = ${id} and status = 'pending' returning requested, specialty_id, licence_number, licence_country, hospital_id`);
   if (!r) throw new ApiError(409, "This request has already been decided.");
   if (b.approve) {
     await tx`update users set role = ${b.role} where id::text = ${id}`;
@@ -81,6 +81,13 @@ endpoint(admin, "POST", "/admin/users/:id/decision", { access: ADMIN, body: Deci
         select u.id, coalesce(nullif(u.full_name, ''), u.email), s.name, s.id, ${r.licence_number}, ${r.licence_country},
           ${b.licence_checked ? new Date() : null}, ${b.licence_checked ? user.id : null}
         from users u, specialties s where u.id::text = ${id} and s.id = ${r.specialty_id} on conflict (user_id) do nothing`;
+    }
+    // The doctor is linked to the hospital they chose, or the one the administrator picked instead. Fee and shifts are set there afterwards.
+    const at = b.role === "doctor" ? b.hospital_id ?? r.hospital_id : null;
+    if (at) {
+      if (!await one(tx`select 1 from hospitals where id = ${at}`)) throw new ApiError(422, "Choose a hospital from the list.");
+      const [linked] = await tx`insert into doctor_hospitals (doctor_id, hospital_id) select id, ${at}::uuid from doctors where user_id::text = ${id} on conflict do nothing returning doctor_id`;
+      if (linked) await audit(tx, user, "doctor.place_saved", "doctor", linked.doctor_id, { hospital: at });
     }
   }
   await audit(tx, user, b.approve ? "user.access_approved" : "user.access_rejected", "user", id, { requested: r.requested, ...(b.approve && { role: b.role }) });
@@ -163,6 +170,19 @@ endpoint(admin, "PUT", "/admin/clinic", { access: ADMIN, body: Clinic }, async (
   return { ok: true };
 });
 
+/** The usual opening hours. A hospital without hours of its own uses them, and a new hospital starts with these closed days. */
+const ClinicHours = z.object({ open: Time, close: Time, closed_days: ClosedDays, every_hospital: z.boolean().default(false) })
+  .refine((h) => h.open < h.close, "Closing time must be after opening time.");
+endpoint(admin, "PUT", "/admin/hours", { access: ADMIN, body: ClinicHours }, async ({ tx, user, body: { every_hospital, ...hours } }) => {
+  await tx`insert into app_settings (key, value, updated_at) values ('hours', ${tx.json(hours)}, now()) on conflict (key) do update set value = excluded.value, updated_at = now()`;
+  if (every_hospital) await tx`update hospitals set opens = null, closes = null, closed_days = ${hours.closed_days}`;
+  await audit(tx, user, "clinic.hours_changed", "setting", "hours", { every_hospital });
+  // Visits already booked on a closed day are kept. The administrator is told, so that someone can move them.
+  const { n } = await one(tx`select count(*) as n from appointments a join hospitals h on h.id = a.hospital_id
+    where a.status = 'confirmed' and a.starts_at > now() and extract(isodow from a.starts_at at time zone h.timezone)::int - 1 = any(h.closed_days)`);
+  return { visits_on_closed_days: n };
+});
+
 endpoint(admin, "PUT", "/admin/ai", { access: ["admin", "doctor"], body: z.object({ enabled: z.boolean() }) }, async ({ tx, user, body }) => {
   await tx`update app_settings set value = ${tx.json(body.enabled)}, updated_at = now() where key = 'ai_enabled'`;
   await audit(tx, user, body.enabled ? "ai.enabled" : "ai.disabled", "setting", "ai_enabled");
@@ -172,7 +192,7 @@ endpoint(admin, "PUT", "/admin/ai", { access: ["admin", "doctor"], body: z.objec
 // ---------- overview, automation, audit ----------
 endpoint(admin, "GET", "/admin/overview", { access: ADMIN }, async ({ tx }) => {
   const zone = config.timezone;
-  const counts = await one(tx`select (select count(*) from patients) as patients, (select count(*) from doctors where is_active) as doctors, (select count(*) from hospitals where is_active and verified_at is not null) as hospitals,
+  const counts = await one(tx`select (select count(*) from patients where merged_into is null) as patients, (select count(*) from doctors where is_active) as doctors, (select count(*) from hospitals where is_active and verified_at is not null) as hospitals,
     (select count(*) from doctors where is_active and licence_checked_at is null) as unchecked_doctors,
     (select count(*) from appointments where date_trunc('month', starts_at at time zone ${zone}) = date_trunc('month', now() at time zone ${zone}) and status <> 'cancelled') as appointments,
     (select count(*) from escalations where status = 'open') as alerts,
@@ -195,8 +215,11 @@ endpoint(admin, "GET", "/admin/automation", { access: ["admin", "auditor"] }, as
   return {
   n8n_configured: !!config.n8nWebhookUrl, sms_enabled: config.smsEnabled,
   scheduler_running: (await one(tx`select last_run > now() - interval '5 minutes' as ok from private.scheduler`))?.ok ?? false,
-  today: await one(tx`select count(*) as created, count(*) filter (where status = 'delivered') as delivered, count(*) filter (where status in ('failed', 'dead')) as undelivered
+  today: await one(tx`select count(*) as created, count(*) filter (where status = 'delivered') as delivered, count(*) filter (where status in ('failed', 'dead')) as undelivered,
+      count(*) filter (where status in ('pending', 'dispatched')) as waiting, count(*) filter (where status = 'skipped') as skipped
     from outbox_events where created_at >= (now() at time zone ${config.timezone})::date::timestamp at time zone ${config.timezone}`),
+  /** Everything that has not reached the person, however old. Rows are kept until someone sends them again. */
+  undelivered: await one(tx`select count(*) as n, min(created_at) as oldest from outbox_events where status in ('failed', 'dead')`),
   /** The most recent failure since the last delivery: it tells the administrator what to repair. */
   problem: (await one(tx`select last_error from outbox_events where last_error is not null and status in ('failed', 'dead') and last_error not like 'Not sent%'
     and created_at > coalesce((select max(delivered_at) from outbox_events), '-infinity') order by created_at desc limit 1`))?.last_error ?? null,

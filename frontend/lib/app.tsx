@@ -5,10 +5,10 @@ import { bn } from "./bn";
 
 export type Role = "patient" | "doctor" | "receptionist" | "nurse" | "admin" | "auditor";
 export type Me = { id: string; email: string; full_name: string; role: Role; patient_id: string | null; doctor_id: string | null; identity_verified: boolean;
-  hospital_id: string | null; hospital: string | null; is_manager: boolean;
+  hospital_id: string | null; hospital: string | null; is_manager: boolean; message_privacy: "everyone" | "care_team" | "admin_only";
   access_request: null | { requested: "staff" | "doctor"; status: "pending" | "approved" | "rejected" };
   profile: null | Record<string, string | null>; consents: null | Record<string, boolean> };
-export type Config = { timezone: string; clinic: { name: string; phone: string; address: string; emergency_number: string }; ai_enabled: boolean; ai_provider: string; demo: boolean; video_enabled?: boolean };
+export type Config = { timezone: string; clinic: { name: string; phone: string; address: string; emergency_number: string }; hours?: { open: string; close: string; closed_days: number[] } | null; ai_enabled: boolean; ai_provider: string; demo: boolean; video_enabled?: boolean };
 // Both are public by design. Supabase's secret key must never be in the website.
 export const SUPABASE_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").replace(/\/+$/, ""), SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
 // The API returns plain JSON rows; pages read the fields they show.
@@ -22,11 +22,14 @@ export const COUNTRIES: Record<string, { name: string; number: string }> = {
 
 export class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
 
+/** The role a person chooses on the sign-in page. */
+const PORTAL: Record<Role, string> = { patient: "Patient", doctor: "Doctor", receptionist: "Staff", nurse: "Staff", auditor: "Staff", admin: "Admin" };
+
 type Ctx = {
   config: Config | null; supabase: SupabaseClient | null; me: Me | null; ready: boolean; mfaNeeded: boolean; loadError: string;
   lang: "en" | "bn"; setLang: (l: "en" | "bn") => void; dark: boolean; setDark: (d: boolean) => void; country: string; setCountry: (c: string) => void; zone: string; setZone: (z: string) => void;
   t: (s: string) => string; api: <T = Row>(path: string, opt?: { method?: string; body?: unknown; form?: FormData; headers?: Record<string, string>; blob?: boolean }) => Promise<T>;
-  refresh: () => Promise<void>; refreshConfig: () => Promise<void>; emergency: string; fmt: (iso: string, style?: "full" | "date" | "time" | "short", zone?: string) => string;
+  signOut: () => Promise<void>; refresh: () => Promise<void>; refreshConfig: () => Promise<void>; emergency: string; fmt: (iso: string, style?: "full" | "date" | "time" | "short", zone?: string) => string;
 };
 const C = createContext<Ctx>(null as unknown as Ctx);
 export const useApp = () => useContext(C);
@@ -104,7 +107,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         await loadMe(client);
         const sub = client.auth.onAuthStateChange((event) => {
           // Supabase calls must not run inside this callback, so the work is deferred.
-          if (event === "SIGNED_OUT") { setMe(null); setMfa(false); }
+          if (event === "SIGNED_OUT") { try { sessionStorage.removeItem("chat"); } catch { /* private mode */ } setMe(null); setMfa(false); }
           else if (event === "SIGNED_IN" || event === "MFA_CHALLENGE_VERIFIED") setTimeout(() => loadMe(client), 0);
         });
         stop = () => sub.data.subscription.unsubscribe();
@@ -114,10 +117,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => stop();
   }, [call, loadMe]);
 
+  /** Ends the session without waiting for slow calls: the audit entry gets a short head start, and a server that does not answer cannot keep anyone signed in here. */
+  const signOut = useCallback(async () => {
+    if (!supabase) return;
+    try {
+      sessionStorage.removeItem("chat"); sessionStorage.setItem("signed-out", "1"); // the next sign-in opens the overview, not this page
+      if (me && me.access_request?.status !== "pending") localStorage.setItem("role", PORTAL[me.role]); // the sign-in page opens on the same role
+    } catch { /* private mode */ }
+    const wait = (ms: number) => new Promise<"late">((r) => setTimeout(() => r("late"), ms));
+    const token = (await supabase.auth.getSession()).data.session?.access_token, session = token && sessionId(token);
+    if (session) await Promise.race([call(supabase, "/me/session", { method: "POST", body: { event: "signed_out", session } }).catch(() => {}), wait(300)]);
+    const out = await Promise.race([supabase.auth.signOut().catch((error) => ({ error })), wait(3000)]);
+    if (out === "late" || out.error) await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+    setMe(null); setMfa(false);
+  }, [supabase, me, call]);
+
   const value = useMemo<Ctx>(() => {
     const locale = lang === "bn" ? "bn-BD" : "en-GB";
     return {
-      config, supabase, me, ready, mfaNeeded, loadError, lang, setLang, dark, setDark, country, setCountry, zone, setZone, api,
+      config, supabase, me, ready, mfaNeeded, loadError, lang, setLang, dark, setDark, country, setCountry, zone, setZone, api, signOut,
       t: (s) => (lang === "bn" ? bn[s] ?? s : s), refresh: async () => { if (supabase) await loadMe(supabase); }, refreshConfig: async () => setConfig(await api("/public/config")),
       emergency: country === "BD" ? config?.clinic?.emergency_number || "999" : COUNTRIES[country].number,
       fmt: (iso, style = "full", at = zone) => new Intl.DateTimeFormat(locale, { timeZone: at, ...(style === "time" ? { hour: "2-digit", minute: "2-digit", hour12: true }
@@ -125,7 +143,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         : { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: true }) }).format(new Date(iso)),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config, supabase, me, ready, mfaNeeded, loadError, lang, dark, country, zone, api, loadMe]);
+  }, [config, supabase, me, ready, mfaNeeded, loadError, lang, dark, country, zone, api, signOut, loadMe]);
   return <C.Provider value={value}>{children}</C.Provider>;
 }
 

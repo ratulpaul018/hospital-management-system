@@ -44,6 +44,10 @@ endpoint(appointments, "GET", "/appointments", { access: ["patient", "doctor", "
   return day.map((a) => ({ ...a, reason: reasons.get(a.id) ?? null }));
 });
 
+/** For the Doctor filter: every doctor who works here, also those who are not on the website yet. */
+endpoint(appointments, "GET", "/appointments/doctors", { access: ["receptionist", "nurse", "admin"] }, ({ tx, user }) =>
+  tx`select d.id, d.full_name from doctors d where d.is_active ${user.role === "admin" ? tx`` : tx`and exists (select 1 from doctor_hospitals x where x.doctor_id = d.id and x.hospital_id = ${user.hospital_id}::uuid and x.is_active)`} order by d.full_name`);
+
 const Booking = z.object({ doctor_id: z.string(), hospital_id: z.uuid().nullish(), starts_at: Instant, visit_type: z.enum(["Consultation", "Follow-up", "Review"]).default("Consultation"), mode: z.enum(["clinic", "phone", "video"]).default("clinic"), patient_id: z.string().nullish() });
 endpoint(appointments, "POST", "/appointments", { access: ["patient", "receptionist", "nurse", "admin"], body: Booking, status: 201 }, async ({ tx, user, body: b }) => {
   const visit = { doctorId: b.doctor_id, startsAt: b.starts_at, visitType: b.visit_type, mode: b.mode };

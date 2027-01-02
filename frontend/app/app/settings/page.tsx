@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { useApp } from "@/lib/app";
 import { isContact, isMobile, mobile } from "@/lib/phone";
-import { Account, AiSwitch, ClinicInfo, DoctorProfile, Password } from "@/components/account";
+import { Account, AiSwitch, AssistantMemory, ClinicInfo, DoctorProfile, MessagePrivacy, Password } from "@/components/account";
 import { Mfa } from "@/components/mfa";
 import { AppHead } from "@/components/pills";
 import { Btn, Card, Check, Err, H2, Input, Label, Note, Select } from "@/components/ui";
@@ -13,7 +13,7 @@ function Profile() {
   const [f, setF] = useState(init); const [err, setErr] = useState(""); const [ok, setOk] = useState(false); const [busy, setBusy] = useState(false);
   const txt = (k: keyof typeof f) => ({ value: f[k] as string, onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => { setOk(false); setF({ ...f, [k]: e.target.value }); } });
   const chk = (k: keyof typeof f) => ({ checked: f[k] as boolean, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setOk(false); setF({ ...f, [k]: e.target.checked }); } });
-  const phoneErr = f.phone && !isMobile(f.phone) ? t("Enter a mobile number: 01XXXXXXXXX, or + and the country code.") : "";
+  const phoneErr = f.phone && !isMobile(f.phone) ? t("Enter an 11-digit Bangladesh mobile number starting with 01 (01XXXXXXXXX).") : "";
   const contactErr = isContact(f.emergency_contact) ? "" : t("Emergency contact needs one 11-digit mobile number starting with 01.");
   const changed = !p.full_name || JSON.stringify(f) !== JSON.stringify(init());
   const blocked = !f.full_name.trim() || !f.date_of_birth || !f.sex || !f.phone ? "Fill in all fields marked with *." : phoneErr || contactErr ? "Correct the fields marked in red." : !f.privacy ? "The required consent must be ticked to save." : !changed ? "There are no changes to save." : "";
@@ -26,11 +26,12 @@ function Profile() {
     <div className="space-y-3 sm:col-span-2"><Err text={err} />{ok && <Note tone="ok">{t("Saved")}</Note>}<Btn type="submit" disabled={busy || !!blocked} aria-describedby="save-why">{t(busy ? "Saving..." : "Save profile and consent")}</Btn>{blocked && !(ok && !changed) && <p id="save-why" className="text-xs text-soft">{t(blocked)}</p>}</div></form></Card>;
 }
 function Identity() {
-  const { t, me, api, refresh } = useApp(); const [sent, setSent] = useState(false); const [sending, setSending] = useState(false); const [code, setCode] = useState(""); const [dob, setDob] = useState(""); const [err, setErr] = useState("");
+  const { t, me, api, refresh } = useApp(); const [sent, setSent] = useState(false); const [mailed, setMailed] = useState(false); const [sending, setSending] = useState(false); const [code, setCode] = useState(""); const [dob, setDob] = useState(""); const [err, setErr] = useState("");
   const run = async (f: () => Promise<unknown>) => { setErr(""); try { await f(); } catch (e) { setErr((e as Error).message); } };
-  return <Card><H2>{t("Identity")}</H2>{me!.identity_verified ? <div className="mt-4"><Note tone="ok">{t("Your identity is verified.")}</Note></div> : <div className="mt-3 space-y-4"><p className="text-sm text-soft">{t("We will email you a 6-digit code. Enter it with your date of birth. You can also show a photo ID at the front desk.")}</p><Btn kind={sent ? "outline" : "primary"} disabled={!me!.patient_id || sending} onClick={async () => { setSending(true); await run(async () => { await api("/me/identity/code", { method: "POST" }); setSent(true); }); setSending(false); }}>{t(sending ? "Sending..." : "Send code")}</Btn>
+  return <Card><H2>{t("Identity")}</H2>{me!.identity_verified ? <div className="mt-4"><Note tone="ok">{t("Your identity is verified.")}</Note></div> : <div className="mt-3 space-y-4"><p className="text-sm text-soft">{t("We will email you a 6-digit code. Enter it with your date of birth. You can also show a photo ID at the front desk.")}</p><Btn kind={sent ? "outline" : "primary"} disabled={!me!.patient_id || sending} onClick={async () => { setSending(true); setMailed(false); await run(async () => { await api("/me/identity/code", { method: "POST" }); setSent(true); setMailed(true); setCode(""); }); setSending(false); }}>{t(sending ? "Sending..." : sent ? "Send a new code" : "Send code")}</Btn>
+    {mailed && <Note tone="ok">{t("We have emailed you a code. Check your email, then enter the 6-digit code here within 10 minutes.")}</Note>}
     {!me!.patient_id && <p className="text-xs text-soft">{t("Save your profile first.")}</p>}
     {!sent && !!me!.patient_id && <button type="button" className="block text-xs font-bold text-link underline" onClick={() => setSent(true)}>{t("I already have a code")}</button>}
     {sent && <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); run(async () => { await api("/me/identity/verify", { method: "POST", body: { code, date_of_birth: dob } }); await refresh(); }); }}><Label label={t("6-digit code")}><Input required inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} /></Label><Label label={t("Date of birth")}><Input required type="date" value={dob} onChange={(e) => setDob(e.target.value)} /></Label><Btn type="submit">{t("Verify")}</Btn></form>}<Err text={err} /></div>}</Card>;
 }
-export default function Settings() { const { me } = useApp(); return <><AppHead title="Settings" sub="Your profile, privacy choices and security" /><div className="space-y-5">{me!.role === "patient" ? <><Profile /><Identity /></> : <Account />}{me!.role === "doctor" && me!.doctor_id && <DoctorProfile />}{me!.role === "admin" && <><ClinicInfo /><AiSwitch /></>}<Password /><Mfa />{me!.role === "patient" && <Account />}</div></>; }
+export default function Settings() { const { me } = useApp(); return <><AppHead title="Settings" sub="Your profile, privacy choices and security" /><div className="space-y-5">{me!.role === "patient" ? <><Profile /><Identity /></> : <Account />}{me!.role === "doctor" && me!.doctor_id && <DoctorProfile />}{me!.role === "admin" && <><ClinicInfo /><AiSwitch /></>}{me!.role !== "auditor" && <><MessagePrivacy /><AssistantMemory /></>}<Password /><Mfa />{me!.role === "patient" && <Account />}</div></>; }

@@ -34,6 +34,8 @@ begin
   delete from conversations where id = any(chat);
   delete from appointments where id = any(visit); -- with their reviews, check-ins and video calls
   update patients set possible_duplicate_of = null where possible_duplicate_of = any(pat);
+  delete from patient_merges where kept_id = any(pat) or merged_id = any(pat);
+  update patients set merged_into = null, merged_at = null where merged_into = any(pat);
   delete from patients where id = any(pat);
   delete from doctors where id = any(doc);        -- with their schedules and time off
   -- What real people left at a demo hospital stays, without the hospital.

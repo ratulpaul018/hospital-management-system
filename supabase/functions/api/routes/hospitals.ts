@@ -5,13 +5,13 @@ import { audit } from "../audit.ts";
 import type { User } from "../auth.ts";
 import { one, type Row, type Tx } from "../db.ts";
 import { ApiError } from "../errors.ts";
-import { endpoint } from "../http.ts";
+import { endpoint, parse } from "../http.ts";
 import { addTimeOff } from "../scheduling.ts";
 
 export const hospitals = new Hono();
 const ADMIN = ["admin" as const];
 const STAFF = ["admin" as const, "receptionist" as const, "nurse" as const];
-const Time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/, "Enter a time such as 09:00");
+export const Time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/, "Enter a time such as 09:00");
 const Phone = z.string().trim().max(40).regex(/^[0-9+() -]*(\(demo\))?$/, "Use digits only").default(""); // demo numbers carry the word "(demo)"
 
 function mayManage(user: User, hospitalId: string): void {
@@ -56,9 +56,36 @@ endpoint(hospitals, "GET", "/manage/hospitals", { access: STAFF }, ({ tx, user }
     ${user.role === "admin" ? tx`` : tx`where h.id = ${user.hospital_id}`} order by (h.verified_at is null) desc, h.name`;
 });
 
+export const ClosedDays = z.array(z.number().int().min(0).max(6)).max(6, "A hospital must open on at least one day.").transform((d) => [...new Set(d)].sort());
+/** One hospital with its numbers for today and the people who work there. Names and roles only: no email, no patient data. */
+endpoint(hospitals, "GET", "/manage/hospitals/:id", { access: STAFF }, async ({ tx, user, id }) => {
+  const own = await hospital(tx, user, id), today = tx`(now() at time zone h.timezone)::date`, day = tx`(x.starts_at at time zone h.timezone)::date`;
+  const h = await one(tx`select h.id, h.name, h.address, h.phone, h.timezone, h.closed_days, h.opens, h.closes, h.online_booking, h.is_active, h.verified_at,
+      a.name as area, a.city, c.name as country, c.currency, to_char(${today}, 'YYYY-MM-DD') as today,
+      (select count(*) from doctor_hospitals dh join doctors d on d.id = dh.doctor_id where dh.hospital_id = h.id and dh.is_active and d.is_active) as doctors,
+      (select count(*) from appointments x where x.hospital_id = h.id and x.status <> 'cancelled' and ${day} = ${today}) as visits_today,
+      (select count(*) from appointments x where x.hospital_id = h.id and x.status = 'confirmed' and ${day} = ${today}) as waiting_today,
+      (select count(*) from appointments x where x.hospital_id = h.id and x.status = 'confirmed' and ${day} > ${today} and ${day} <= ${today} + 7) as visits_week
+    from hospitals h join areas a on a.id = h.area_id join countries c on c.code = a.country_code where h.id = ${own.id}`);
+  const staff = await tx`select u.id, coalesce(nullif(u.full_name, ''), split_part(u.email, '@', 1)) as name, u.role, u.is_active, m.is_manager
+    from hospital_members m join users u on u.id = m.user_id where m.hospital_id = ${own.id} order by m.is_manager desc, name`;
+  return { ...h, staff };
+});
+
+const Day = z.object({ day: z.iso.date() });
+/** The visits of one day at this hospital, for the schedule only: nothing clinical. */
+endpoint(hospitals, "GET", "/manage/hospitals/:id/appointments", { access: STAFF }, async ({ tx, user, id, c }) => {
+  const h = await hospital(tx, user, id), { day } = await parse(Day, c.req.query());
+  return await tx`select x.id, x.patient_id, x.starts_at, x.serial_no, x.status, p.full_name as patient, d.full_name as doctor
+    from appointments x join patients p on p.id = x.patient_id join doctors d on d.id = x.doctor_id
+    where x.hospital_id = ${h.id} and (x.starts_at at time zone ${h.timezone})::date = ${day}::date order by x.starts_at, d.full_name limit 500`;
+});
+
 const Hospital = z.object({
   name: z.string().trim().min(2).max(120), area_id: z.number().int(), address: z.string().trim().max(300).default(""), phone: Phone,
-  timezone: z.string().max(60).optional(), closed_days: z.array(z.number().int().min(0).max(6)).max(6, "A hospital must open on at least one day.").transform((d) => [...new Set(d)].sort()).default([]),
+  timezone: z.string().max(60).optional(), closed_days: ClosedDays.default([]),
+  // Not sent: unchanged. Null: the clinic's usual hours.
+  opens: Time.nullish(), closes: Time.nullish(),
   online_booking: z.boolean().default(true), is_active: z.boolean().default(true),
 });
 async function values(tx: Tx, b: z.output<typeof Hospital>) {
@@ -66,7 +93,10 @@ async function values(tx: Tx, b: z.output<typeof Hospital>) {
   if (!area) throw new ApiError(422, "Choose an area.");
   const timezone = b.timezone || area.timezone;
   if (!await one(tx`select 1 from pg_timezone_names where name = ${timezone}`)) throw new ApiError(422, "Choose a time zone such as Asia/Dhaka.");
-  return { ...b, timezone };
+  const { opens, closes, ...rest } = b;
+  if (!opens !== !closes) throw new ApiError(422, "Give both an opening and a closing time, or leave both empty.");
+  if (opens && closes && opens >= closes) throw new ApiError(422, "Closing time must be after opening time.");
+  return { ...rest, timezone, ...(opens !== undefined && closes !== undefined && { opens, closes }) };
 }
 const taken = (ex: unknown) => (ex as { code?: string }).code === "23505" ? new ApiError(409, "A hospital with this name is already in this area.") : ex;
 

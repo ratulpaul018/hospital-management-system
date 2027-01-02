@@ -8,7 +8,7 @@ import { COUNTRIES, useApp, useLoad, type Row } from "@/lib/app";
 
 const cx = (...c: (string | false | undefined)[]) => c.filter(Boolean).join(" ");
 export const Card = ({ children, className = "" }: { children: ReactNode; className?: string }) => <section className={cx("min-w-0 rounded-2xl border border-line bg-card p-5 shadow-card", className)}>{children}</section>;
-export const H2 = ({ children }: { children: ReactNode }) => <h2 className="text-base font-bold">{children}</h2>;
+export const H2 = ({ children }: { children: ReactNode }) => <h2 className="min-w-0 text-base font-bold [overflow-wrap:anywhere]">{children}</h2>;
 
 const btn = "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold transition";
 const kinds = { primary: "grad text-white hover:brightness-110", outline: "border-[1.5px] border-brand bg-card text-link hover:bg-mint", danger: "bg-red-700 text-white hover:bg-red-800", soft: "bg-leaf text-ok hover:brightness-95" };
@@ -93,22 +93,32 @@ export function ZonePill() {
   const zones = [...new Set([clinic, local, "Asia/Kolkata", "Asia/Dubai", "Europe/London", "America/New_York"])];
   return <PillMenu solid label={t("Time zone")} value={zone} options={zones.map((z) => [z, z.split("/").at(-1)!.replace("_", " ") + (z === clinic ? " (clinic)" : "")])} onPick={setZone} />;
 }
-/** The bell and, in the workspace, the Notifications button. Both open the same list. */
+/** The bell with its unread number, and the list it opens. */
 function Notifications({ wide, children }: { wide?: boolean; children: ReactNode }) {
   const { t, lang } = useApp();
   const { data, reload } = useLoad<Row[]>("/me/notifications", 60000);
   const { api } = useApp();
   const [open, setOpen] = useState(false);
+  // What was just marked here shows as read at once; the server's answer follows.
+  const [marked, setMarked] = useState<string[]>([]), [said, setSaid] = useState<"" | "ok" | "bad">("");
+  useEffect(() => { if (said !== "ok") return; const i = setTimeout(() => setSaid(""), 3000); return () => clearTimeout(i); }, [said]);
   useEffect(() => { window.addEventListener("hms:changed", reload); return () => window.removeEventListener("hms:changed", reload); }, [reload]);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => { const f = (e: Event) => { if (e instanceof KeyboardEvent ? e.key === "Escape" : !box.current?.contains(e.target as Node)) setOpen(false); }; document.addEventListener("mousedown", f); document.addEventListener("keydown", f); return () => { document.removeEventListener("mousedown", f); document.removeEventListener("keydown", f); }; }, []);
-  const count = data?.filter((n) => !n.read).reduce((sum, n) => sum + (n.count ?? 1), 0) ?? 0;
-  const mark = (keys: string[]) => { if (keys.length) api("/me/notifications/read", { method: "POST", body: { keys } }).then(() => dispatchEvent(new Event("notes-read")), () => {}); };
+  const list = data?.map((n) => (marked.includes(n.key) ? { ...n, read: true } : n));
+  const count = list?.filter((n) => !n.read).reduce((sum, n) => sum + (n.count ?? 1), 0) ?? 0;
+  const mark = async (keys: string[]) => {
+    if (!keys.length) return;
+    setSaid(""); setMarked((old) => [...old, ...keys]);
+    try { for (let i = 0; i < keys.length; i += 50) await api("/me/notifications/read", { method: "POST", body: { keys: keys.slice(i, i + 50) } }); setSaid("ok"); }
+    catch { setMarked((old) => old.filter((k) => !keys.includes(k))); setSaid("bad"); }
+    dispatchEvent(new Event("notes-read")); reload();
+  };
   return <div ref={box} className="relative flex flex-wrap items-center gap-2">
     <button type="button" aria-label={count ? `${t("Notifications")}: ${count}` : t("Notifications")} aria-expanded={open} onClick={() => setOpen(!open)} className="relative mr-1 grid size-10 place-items-center rounded-full bg-mint text-link hover:bg-leaf"><Icon name="bell" className="size-6" />{count > 0 && <span aria-hidden className="absolute -right-1.5 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">{count}</span>}</button>
-    {children}{wide && <><button type="button" className={cx(pill, "!text-link max-xl:hidden")} aria-expanded={open} onClick={() => setOpen(!open)}>{t("Notifications")}</button><DarkPill /></>}
-    {open && <div className="absolute left-0 top-full z-40 mt-2 w-72 max-w-[85vw] rounded-2xl border border-line bg-card p-3 shadow-xl">{!data?.length ? <p className="p-2 text-sm text-soft">{t("Nothing needs your attention.")}</p>
-      : <>{count > 0 && <button type="button" className="mb-1 w-full rounded-lg p-2 text-right text-xs font-bold text-link hover:bg-mint" onClick={() => mark(data.filter((n) => !n.read).map((n) => n.key))}>{t("Mark all as read")}</button>}{data.map((n) => <Link key={n.key} href={n.href} onClick={() => { setOpen(false); if (!n.read) mark([n.key]); }} className={cx("flex gap-3 rounded-lg p-2 text-sm hover:bg-mint", n.read ? "text-soft" : "font-bold")}><span aria-hidden className={cx("mt-1.5 size-2.5 shrink-0 rounded-full", n.read ? "bg-line" : n.urgent ? "bg-amber-600" : "bg-teal")} />{lang === "bn" ? n.text_bn : n.text}</Link>)}</>}</div>}</div>;
+    {children}{wide && <DarkPill />}
+    {open && <div className="absolute left-0 top-full z-40 mt-2 w-72 max-w-[85vw] rounded-2xl border border-line bg-card p-3 shadow-xl">{said && <p role={said === "bad" ? "alert" : "status"} className={cx("mb-1 rounded-lg px-2 py-1.5 text-xs font-bold", tones[said])}>{t(said === "ok" ? "Marked as read." : "This could not be saved. Please try again.")}</p>}{!list?.length ? <p className="p-2 text-sm text-soft">{t("Nothing needs your attention.")}</p>
+      : <>{count > 0 && <button type="button" className="mb-1 w-full rounded-lg p-2 text-right text-xs font-bold text-link hover:bg-mint" onClick={() => mark(list.filter((n) => !n.read).map((n) => n.key))}>{t("Mark all as read")}</button>}{list.map((n) => <Link key={n.key} href={n.href} onClick={() => { setOpen(false); if (!n.read) mark([n.key]); }} className={cx("flex gap-3 rounded-lg p-2 text-sm hover:bg-mint", n.read ? "text-soft" : "font-bold")}><span aria-hidden className={cx("mt-1.5 size-2.5 shrink-0 rounded-full", n.read ? "bg-line" : n.urgent ? "bg-amber-600" : "bg-teal")} />{lang === "bn" ? n.text_bn : n.text}</Link>)}</>}</div>}</div>;
 }
 
 /** Opens the search the person already has: patients for staff, doctors for everyone else. */
@@ -130,7 +140,7 @@ export function PageHead({ title, sub, pills, workspace, today }: { title: strin
       <a href={`tel:${emergency}`} className="inline-flex min-h-8 items-center gap-1.5 rounded-full border-[1.5px] border-red-300 bg-badbg px-4 text-xs font-bold text-bad hover:brightness-95"><Icon name="siren" />{t("Emergency")} {emergency}</a>
       <div className="flex flex-wrap items-center gap-2 sm:ml-auto">{me ? <Notifications wide={workspace}>{pills}</Notifications> : pills}
         <Link href={me ? "/app/settings" : "/login"} aria-label={t(me ? "Settings" : "Sign in")} title={t(me ? "Settings" : "Sign in")} className="ml-1 rounded-full sm:ml-3"><Avatar name={me?.full_name || me?.email || "Health Care"} /></Link></div></div>
-    <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h1 className="text-2xl font-bold sm:text-[28px]">{t(title)}</h1><p className="mt-1.5 text-sm text-soft">{t(sub)}</p></div>
+    <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h1 className="text-2xl font-bold [overflow-wrap:anywhere] sm:text-[28px]">{t(title)}</h1><p className="mt-1.5 text-sm text-soft">{t(sub)}</p></div>
       <div className="flex flex-col gap-2 sm:items-end">{config?.demo && <p className="text-xs font-bold text-warn">{t("Demo data only. Not for real patients.")}</p>}
         {today && <p className="flex items-center gap-2.5 rounded-xl border border-line bg-card px-4 py-2.5 text-sm shadow-card"><Icon name="calendar" className="size-5 text-link" />{new Intl.DateTimeFormat(lang === "bn" ? "bn-BD" : "en-GB", { weekday: "short", day: "numeric", month: "long", timeZone: config?.timezone }).format(new Date())}</p>}</div></div></header>;
 }

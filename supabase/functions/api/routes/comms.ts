@@ -13,7 +13,7 @@ import { provider } from "../llm.ts";
 import { consent, notifyClinicians, notifySide, sameSecret } from "../notify.ts";
 import { check } from "../safety.ts";
 import { whenText } from "../scheduling.ts";
-import { atHospital, caseScope, chatScope, myHospital, patientHospital } from "../scope.ts";
+import { accepts, atHospital, caseScope, chatScope, myHospital, patientHospital } from "../scope.ts";
 
 export const comms = new Hono();
 const Text = z.object({ text: z.string().min(1).max(2000) });
@@ -42,6 +42,7 @@ async function thread(tx: Tx, user: User, patientId: string, choice: unknown): P
   if (!doctor_id || !await one(tx`select 1 from appointments where patient_id::text = ${patientId} and doctor_id = ${doctor_id} limit 1`)) throw new ApiError(403, "You can ask a doctor after you have booked with them.");
   return { side, doctor_id, hospital_id: null };
 }
+const BLOCKED = "This person has chosen not to receive messages from your role.";
 const inThread = (tx: Tx, patientId: string, s: Side) => tx`m.patient_id::text = ${patientId} and m.side = ${s.side} and m.doctor_id is not distinct from ${s.doctor_id}::uuid and m.hospital_id is not distinct from ${s.hospital_id}::uuid`;
 
 endpoint(comms, "GET", "/messages", { access: ["doctor", "nurse", "receptionist", "admin"] }, ({ tx, user }) =>
@@ -55,7 +56,7 @@ endpoint(comms, "GET", "/messages", { access: ["doctor", "nurse", "receptionist"
 endpoint(comms, "GET", "/me/contacts", { access: ["patient"] }, async ({ tx, user }) => {
   if (!user.patient_id) return [];
   return await tx`select c.*, coalesce(x.unread, 0) as unread, x.last_at from (
-      select 'doctor' as side, d.id as doctor_id, null::uuid as hospital_id, d.full_name as name, (u.is_active and u.role = 'doctor') is true as available, 0 as place
+      select 'doctor' as side, d.id as doctor_id, null::uuid as hospital_id, d.full_name as name, (u.is_active and u.role = 'doctor' and ${accepts(tx, user)}) is true as available, 0 as place
         from doctors d left join users u on u.id = d.user_id where exists (select 1 from appointments a where a.doctor_id = d.id and a.patient_id = ${user.patient_id})
       union all select 'staff', null, h.id, h.name, exists (select 1 from users u join hospital_members m on m.user_id = u.id where m.hospital_id = h.id and u.is_active and u.role in ('nurse', 'receptionist')), 1
         from hospitals h where ${atHospital(tx, user.patient_id, tx`h.id` as never)}
@@ -65,6 +66,61 @@ endpoint(comms, "GET", "/me/contacts", { access: ["patient"] }, async ({ tx, use
     where c.available or x.last_at is not null order by c.place, c.name`;
 });
 
+// ---------- messages between clinic accounts ----------
+/** Doctors, front desk, nurses and administrators write to each other here. Patients have no way in: their questions go to the
+ * threads above, so one patient can never find or write to another. */
+const CLINIC = ["doctor" as const, "nurse" as const, "receptionist" as const, "admin" as const];
+const GROUP = { doctor: ["doctor"], staff: ["nurse", "receptionist"], admin: ["admin"] };
+const between = (tx: Tx, user: User, other: string) => tx`least(m.sender_id, m.recipient_id) = least(${user.id}::uuid, ${other}::uuid) and greatest(m.sender_id, m.recipient_id) = greatest(${user.id}::uuid, ${other}::uuid)`;
+const workplace = (tx: Tx) => tx`coalesce((select h.name from hospital_members hm join hospitals h on h.id = hm.hospital_id where hm.user_id = u.id),
+  (select string_agg(h.name, ', ' order by h.name) from doctors d join doctor_hospitals dh on dh.doctor_id = d.id and dh.is_active join hospitals h on h.id = dh.hospital_id where d.user_id = u.id), '')`;
+/** The name on the doctor's profile, or the one on the account. */
+const personName = (tx: Tx) => tx`coalesce((select d.full_name from doctors d where d.user_id = u.id), nullif(u.full_name, ''), split_part(u.email, '@', 1))`;
+
+const Find = z.object({ role: z.enum(["doctor", "staff", "admin", "patient"]), q: z.string().trim().max(80).default("") });
+/** New message, step two: the people with the chosen role who accept messages from this person. */
+endpoint(comms, "GET", "/messages/receivers", { access: CLINIC }, async ({ tx, user, c }) => {
+  const { role, q } = await parse(Find, c.req.query()), like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+  if (role === "patient") {
+    return await tx`select p.id, p.full_name as name, ${user.role === "admin" ? tx`case when p.phone <> '' then '••• ' || right(p.phone, 4) end` : tx`p.phone`} as detail, 'patient' as role
+      from patients p left join users u on u.id = p.user_id where p.merged_into is null and (p.full_name ilike ${like} or p.phone like ${like}) and (u.id is null or ${accepts(tx, user)})
+        ${user.role === "doctor" ? tx`and exists (select 1 from appointments a where a.patient_id = p.id and a.doctor_id = ${user.doctor_id})` : user.role === "admin" ? tx`` : tx`and ${atHospital(tx, tx`p.id`, user.hospital_id)}`}
+      order by p.full_name limit 100`;
+  }
+  return await tx`select * from (select u.id, ${personName(tx)} as name, ${workplace(tx)} as detail, u.role from users u
+    where u.role::text = any(${GROUP[role]}) and u.is_active and u.id <> ${user.id} and ${accepts(tx, user)}) x where x.name ilike ${like} or x.detail ilike ${like} order by x.name limit 100`;
+});
+
+endpoint(comms, "GET", "/direct", { access: CLINIC }, ({ tx, user }) =>
+  tx`select u.id, ${personName(tx)} as name, u.role, ${workplace(tx)} as detail, x.last_at, x.unread from (
+      select case when sender_id = ${user.id} then recipient_id else sender_id end as other, max(created_at) as last_at, count(*) filter (where recipient_id = ${user.id} and read_at is null) as unread
+      from direct_messages where sender_id = ${user.id} or recipient_id = ${user.id} group by 1) x join users u on u.id = x.other order by x.last_at desc limit 100`);
+
+async function colleague(tx: Tx, user: User, id: string): Promise<Row> {
+  const u = id === user.id ? null : await one(tx`select u.id, u.is_active, ${accepts(tx, user)} as accepts, ${personName(tx)} as name, u.role, ${workplace(tx)} as detail from users u where u.id::text = ${id} and u.role::text = any(${CLINIC})`);
+  if (!u) throw new ApiError(404, "This person cannot be found.");
+  // Someone who wrote last is waiting for an answer, so an answer is always allowed.
+  const last = await one(tx`select m.sender_id from direct_messages m where ${between(tx, user, u.id)} order by m.id desc limit 1`);
+  return { ...u, can_send: u.is_active && (u.accepts || last?.sender_id === u.id) };
+}
+
+endpoint(comms, "GET", "/direct/:id", { access: CLINIC }, async ({ tx, user, id }) => {
+  const u = await colleague(tx, user, id);
+  await tx`update direct_messages set read_at = now() where sender_id = ${u.id} and recipient_id = ${user.id} and read_at is null`;
+  const list = await tx`select * from (select m.id, m.sender_id = ${user.id} as mine, m.body_enc, m.created_at from direct_messages m where ${between(tx, user, u.id)} order by m.id desc limit 500) x order by id`;
+  return { name: u.name, role: u.role, detail: u.detail, can_send: u.can_send, messages: await Promise.all(list.map(async ({ body_enc, ...m }) => ({ ...m, body: await dec(body_enc) }))) };
+});
+
+endpoint(comms, "POST", "/direct/:id", { access: CLINIC, body: Text, status: 201, limit: ({ user }) => rateLimit("msg", user!.id, 30, 60) }, async ({ tx, user, id, body }) => {
+  const u = await colleague(tx, user, id);
+  if (!u.is_active) throw new ApiError(409, "This account is not active.");
+  if (!u.can_send) throw new ApiError(403, BLOCKED);
+  const m = await one(tx`insert into direct_messages (sender_id, recipient_id, body_enc) values (${user.id}, ${u.id}, ${await enc(body.text)}) returning id`);
+  await audit(tx, user, "message.direct_sent", "user", u.id);
+  return { id: m.id };
+});
+
+// ---------- one patient thread ----------
 endpoint(comms, "GET", "/messages/:id", { access: "signed-in" }, async ({ tx, user, id, c }) => {
   const s = await thread(tx, user, id, c.req.query());
   await tx`update messages m set read_at = now() where ${inThread(tx, id, s)} and m.read_at is null and m.from_patient = ${user.role !== "patient"}`;
@@ -76,6 +132,16 @@ endpoint(comms, "GET", "/messages/:id", { access: "signed-in" }, async ({ tx, us
 endpoint(comms, "POST", "/messages/:id", { access: "signed-in", body: Text.extend(Choice.shape), status: 201, limit: ({ user }) => rateLimit("msg", user!.id, 30, 60) }, async ({ tx, user, id, body }) => {
   const s = await thread(tx, user, id, body), asking = user.role === "patient";
   if (!await one(tx`select 1 from patients where id::text = ${id}`)) throw new ApiError(404, "Patient not found");
+  if (asking && s.side === "doctor" && await one(tx`select 1 from doctors d join users u on u.id = d.user_id where d.id = ${s.doctor_id} and not ${accepts(tx, user)}`)) {
+    // The doctor does not take messages from patients, but an emergency is never turned away.
+    const v = check(body.text);
+    if (v.level !== "emergency") throw new ApiError(403, BLOCKED);
+    const opened = await openCase({ tx, user, text: body.text, verdict: v, conversationId: null, hospitalId: null }, "emergency");
+    return { id: null, warning: say(user.language, "emergency", { n: await emergencyNumber(tx), ref: opened.ref }) };
+  }
+  // A patient who has asked something can always be answered.
+  if (!asking && await one(tx`select 1 from patients p join users u on u.id = p.user_id where p.id::text = ${id} and not ${accepts(tx, user)}
+      and not exists (select 1 from messages m where ${inThread(tx, id, s)} and m.from_patient and m.answered_at is null)`)) throw new ApiError(403, BLOCKED);
   const m = await one(tx`insert into messages (patient_id, sender_id, from_patient, body_enc, side, doctor_id, hospital_id)
     values (${id}, ${user.id}, ${asking}, ${await enc(body.text)}, ${s.side}, ${s.doctor_id}, ${s.hospital_id}) returning id`);
   let warning: string | null = null;
@@ -118,9 +184,11 @@ const Start = z.object({ language: z.enum(["en", "bn"]).default("en"), ai_consen
 endpoint(comms, "POST", "/assistant/conversations", { access: "optional", body: Start, status: 201, limit: ({ ip }) => perAddress("conv", ip, 20, 3600) }, async ({ tx, visitor, body }) => {
   const token = randomBytes(32).toString("base64url");
   const agreed = body.ai_consent && (!visitor?.patient_id || await consent(tx, visitor.patient_id, "ai_processing"));
+  // The language this person chose for the assistant, whichever device they use now.
+  const language: "en" | "bn" = (visitor && (await one(tx`select language from user_ai_memory where user_id = ${visitor.id}`))?.language) || body.language;
   const c = await one(tx`insert into conversations (user_id, patient_id, token_hash, language, ai_consent)
-    values (${visitor?.id ?? null}, ${visitor?.patient_id ?? null}, ${tokenHash(token)}, ${body.language}, ${agreed}) returning id`);
-  const hello = await save(tx, c.id, "assistant", say(body.language, "hello"), "receptionist", [], menu(body.language));
+    values (${visitor?.id ?? null}, ${visitor?.patient_id ?? null}, ${tokenHash(token)}, ${language}, ${agreed}) returning id`);
+  const hello = await save(tx, c.id, "assistant", say(language, "hello"), "receptionist", [], menu(language));
   return { id: c.id, token, messages: [hello], language_model: agreed && provider() !== "none" };
 });
 
