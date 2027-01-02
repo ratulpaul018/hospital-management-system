@@ -125,7 +125,7 @@ async function digests(): Promise<void> {
     const staff = await tx`select u.id, u.email,
         (select count(*) from appointments a where a.hospital_id = m.hospital_id and ${today}) as visits,
         (select count(*) from tasks t where t.status = 'open' and (t.hospital_id is null or t.hospital_id = m.hospital_id)) as tasks,
-        (select count(*) from messages q where q.side = 'hospital' and q.hospital_id = m.hospital_id and q.from_patient and q.answered_at is null) as questions
+        (select count(*) from messages q where q.side = 'staff' and q.hospital_id = m.hospital_id and q.from_patient and q.answered_at is null) as questions
       from users u join hospital_members m on m.user_id = u.id where u.is_active and u.role in ('nurse', 'receptionist') and u.optional_emails`;
     for (const s of staff) {
       if (s.visits || s.tasks || s.questions) await enqueue(tx, "staff_day", "en", "email", s.email, `day:${day}:${s.id}`, { visits: s.visits, tasks: s.tasks, questions: s.questions });
