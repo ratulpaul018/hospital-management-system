@@ -837,7 +837,7 @@ test("without a doctor or nurse, the administrators get the emergency alert", as
 });
 
 test("every message text exists in English and Bangla, and no placeholder is left in what is sent", async () => {
-  const missing = await db`select event_type from notification_templates where event_type not in ('staff_task', 'escalation_alert', 'question_waiting', 'question_late', 'access_requested') group by 1 having count(*) <> 2`;
+  const missing = await db`select event_type from notification_templates where event_type not in ('staff_task', 'escalation_alert', 'question_waiting', 'question_late', 'access_requested', 'doctor_day', 'staff_day', 'admin_day', 'storage_warning', 'site_message') group by 1 having count(*) <> 2`;
   assert.equal(missing.length, 0);
   assert.equal((await db`select 1 from outbox_events where subject ~ '[{][a-z]+[}]' or body ~ '[{][a-z]+[}]'`).length, 0);
 });
@@ -1177,4 +1177,56 @@ test("nobody outside the fixed list can become an administrator, and the listed 
   assert.equal((await api("admin", "PATCH", `/admin/users/${p.id}`, { json: { role: "patient" } })).status, 409);
   await db`select private.set_role(${p.email}, 'patient')`;
   await db`delete from private.admin_emails where email = ${p.email}`;
+});
+
+// ---------- version 9 ----------
+test("the directory lists the ten hospitals with their source, and no doctor without recorded permission", async () => {
+  const r = await api(null, "GET", "/public/directory");
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.body.hospitals.length, 10);
+  assert.ok(r.body.hospitals.every((h: { phone: string; source_name: string }) => h.phone && h.source_name));
+  const sylhet = await api(null, "GET", "/public/directory?city=Sylhet");
+  assert.equal(sylhet.body.hospitals.length, 3);
+  const doctor = { hospital_id: r.body.hospitals[0].id, name: "Dr. Test Listing", specialty: "Medicine" };
+  assert.equal((await api("admin", "POST", "/admin/directory/doctors", { json: doctor })).status, 422);
+  assert.equal((await api("nurse", "POST", "/admin/directory/doctors", { json: { ...doctor, permission_by: "Dr. Test", permission_on: "2027-01-01" } })).status, 403);
+  const saved = await api("admin", "POST", "/admin/directory/doctors", { json: { ...doctor, permission_by: "Dr. Test, by email", permission_on: "2027-01-01" } });
+  assert.equal(saved.status, 201, saved.text);
+  const found = await api(null, "GET", "/public/directory?q=listing");
+  assert.equal(found.body.hospitals[0].doctors[0].name, "Dr. Test Listing");
+  assert.ok(!("permission_by" in found.body.hospitals[0].doctors[0]), "who gave permission is not public");
+  await db`delete from directory_doctors where id = ${saved.body.id}`;
+});
+
+test("a website message is stored encrypted and only an administrator reads it", async () => {
+  const sent = await api(null, "POST", "/public/messages", { json: { kind: "contact", name: "Visitor", email: "v@example.com", text: "A private question" } });
+  assert.equal(sent.status, 201, sent.text);
+  assert.equal((await api(null, "POST", "/public/messages", { json: { kind: "contact", text: "no way to reply" } })).status, 422);
+  const [row] = await db`select body_enc from site_messages order by id desc limit 1`;
+  assert.ok(!row.body_enc.includes("private question"));
+  assert.equal((await api("nurse", "GET", "/admin/site-messages")).status, 403);
+  assert.equal((await api("admin", "GET", "/admin/site-messages")).body[0].text, "A private question");
+});
+
+test("a patient adds their own medicine without the identity check, and it is reminded and removable", async () => {
+  const body = { medicine: "Paracetamol", dose: "1 tablet", times: ["00:01", "23:59"], days: 5 };
+  const added = await api("rafi", "POST", "/me/medicines", { json: body });
+  assert.equal(added.status, 201, added.text);
+  const care = await api("rafi", "GET", "/me/care");
+  assert.equal(care.body.medicines.length, 1);
+  assert.deepEqual([care.body.medicines[0].own, care.body.medicines[0].medicine], [true, "Paracetamol"]);
+  const [row] = await db`select own_enc from medicine_reminders where id = ${added.body.id}`;
+  assert.ok(!row.own_enc.includes("Paracetamol"));
+  assert.equal((await api("rafi", "PUT", `/me/medicines/${added.body.id}`, { json: { is_on: false } })).status, 200);
+  assert.equal((await api("nurse", "POST", "/me/medicines", { json: body })).status, 403);
+  assert.equal((await api("rafi", "POST", `/me/medicines/${added.body.id}/stop`)).status, 200);
+  assert.equal((await api("rafi", "GET", "/me/care")).body.medicines.filter((m: { ends_at: string }) => Date.parse(m.ends_at) > Date.now()).length, 0);
+});
+
+test("the morning emails and extra reminders run without errors", async () => {
+  const [{ secret }] = await db`select secret from private.scheduler`;
+  const r = await fetch(`${LOCAL}/functions/v1/api/jobs/run`, { method: "POST", headers: { "x-scheduler-secret": secret } });
+  const result = await r.json();
+  assert.deepEqual([result.extras, result.digests], ["ok", "ok"]);
+  assert.equal((await db`select 1 from outbox_events where subject ~ '[{][a-z]+[}]' or body ~ '[{][a-z]+[}]'`).length, 0);
 });

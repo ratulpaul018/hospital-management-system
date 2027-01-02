@@ -29,7 +29,7 @@ export async function consent(tx: Tx, patientId: string, kind: string): Promise<
 }
 
 type Values = Record<string, string | number>;
-async function enqueue(tx: Tx, event: string, lang: string, channel: string, recipient: string, dedupe: string, values: Values, skipped: string | null = null) {
+export async function enqueue(tx: Tx, event: string, lang: string, channel: string, recipient: string, dedupe: string, values: Values, skipped: string | null = null) {
   const template = await one(tx`select subject, body from notification_templates where event_type = ${event} and approved and language in (${lang}, 'en')
     order by (language = ${lang}) desc limit 1`);
   if (!template) return;

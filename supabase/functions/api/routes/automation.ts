@@ -33,7 +33,10 @@ async function summary(tx: Tx) {
     (select count(*) from tasks where status = 'open') as open_tasks,
     (select count(*) from outbox_events where status = 'dead') as undelivered,
     (select count(*) from outbox_events where status = 'dead' and created_at > now() - interval '1 day') as undelivered_today,
-    (select count(*) from kb_documents where status = 'approved' and expires_at < current_date + 14) as documents_expiring`);
+    (select count(*) from kb_documents where status = 'approved' and expires_at < current_date + 14) as documents_expiring,
+    (select count(*) from site_messages where status = 'new') as website_messages,
+    (select count(*) from access_requests where status = 'pending') as signups_waiting,
+    (pg_database_size(current_database()) / 1048576)::int as database_mb`);
   const admins = await tx`select email from users where role = 'admin' and is_active`;
   return { ...counts, admin_emails: admins.map((x) => x.email).join(","), clinic: (await setting(tx, "clinic"))?.name ?? "Clinic" };
 }

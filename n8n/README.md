@@ -104,6 +104,21 @@ If no link can be made after three attempts, the front desk gets a task to phone
 | "Not sent: it was too late to be useful" | A medicine or call reminder could not be sent within 30 minutes, so it was dropped |
 | "sms is not set up in n8n" | SMS comes later. Keep `SMS_ENABLED` at `false` in Supabase |
 
+## Version 9 reminders
+
+The server writes every reminder and n8n sends it, so the workflow you already run also sends the new ones:
+
+| Who | Email |
+|---|---|
+| Patient | Medicine time (doctor's and self-added), visit in two hours, follow-up due and overdue, medicine course ending |
+| Doctor | Morning list: today's visits, unsigned prescriptions, waiting questions |
+| Staff | Morning list: today's visits at their hospital, open tasks, waiting questions |
+| Administrator | Sign-ups and website messages waiting, database size, a warning from 350 MB |
+
+Import the new file only to get the three new lines in the daily summary and the storage warning in the hourly check. After importing, fill in **Settings** and the credentials again, keep `test_mode` at `true` for the first test, then unpublish the old workflow before publishing the new one.
+
+A normal Gmail account sends about 500 emails a day.
+
 Because everything is in one workflow, unpublishing it stops all five jobs, including the health check that would warn you. The staff dashboards keep working.
 
 n8n does not keep the content of messages it has sent. When a run breaks, n8n keeps that run, including names and addresses, so that you can find the cause.

@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useApp, useLoad, type Row } from "@/lib/app";
+import { DirectoryTabs } from "@/components/directory-tabs";
 import { Place, Tel } from "@/components/places";
 import { Avatar, Card, Empty, Err, Input, Label, LanguagePill, LinkBtn, Loading, PageHead, PublicNav, Select, UrlQuery, Wrap } from "@/components/ui";
 
@@ -19,7 +20,8 @@ export default function Doctors() {
   const pick = (label: string, value: string, set: (v: string) => void, all: string, options: [string | number, string][]) =>
     <Label label={t(label)}><Select value={value} onChange={(e) => set(e.target.value)}><option value="">{t(all)}</option>{options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Label>;
   return <Wrap>
-    <PageHead title="Find a doctor" sub="Choose a country, area, hospital and type of doctor" pills={<LanguagePill />} /><PublicNav active="Doctors" />
+    <PageHead title="Find a doctor" sub="Choose a country, area, hospital and type of doctor" pills={<LanguagePill />} /><PublicNav active="Doctors & hospitals" />
+    <DirectoryTabs on="book" />
     <UrlQuery set={setQ} />
     <Card className="mb-5"><div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
       {pick("Country", country, (v) => { setCountry(v); setArea(""); setHospital(""); }, "All countries", places?.countries.map((c: Row) => [c.code, c.name]) ?? [])}

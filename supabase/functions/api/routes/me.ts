@@ -31,6 +31,13 @@ endpoint(me, "GET", "/me", { access: "signed-in" }, async ({ tx, user }) => {
   };
 });
 
+endpoint(me, "GET", "/me/email-preferences", { access: "signed-in" }, async ({ tx, user }) =>
+  await one(tx`select optional_emails from users where id = ${user.id}`));
+endpoint(me, "PUT", "/me/email-preferences", { access: "signed-in", body: z.object({ optional_emails: z.boolean() }) }, async ({ tx, user, body }) => {
+  await tx`update users set optional_emails = ${body.optional_emails} where id = ${user.id}`;
+  return { ok: true };
+});
+
 endpoint(me, "PUT", "/me/language", { access: "signed-in", body: z.object({ language: z.enum(["en", "bn"]) }) }, async ({ tx, user, body }) => {
   await tx`update users set language = ${body.language} where id = ${user.id}`;
   return { ok: true };
@@ -75,9 +82,14 @@ const Profile = z.object({
   phone: z.string().max(30).refine(isMobile, "Enter an 11-digit Bangladesh mobile number starting with 01 (01XXXXXXXXX).").transform(mobile), address: z.string().max(300).default(""),
   blood_group: z.string().max(5).default(""), emergency_contact: z.string().max(120).refine(isContact, "Emergency contact needs one 11-digit mobile number starting with 01.").default(""),
   privacy: z.literal(true), ai_processing: z.boolean().default(false), messaging: z.boolean().default(false),
+  health: z.boolean().optional(), abroad: z.boolean().optional(), guardian: z.boolean().optional(),
 });
 endpoint(me, "PUT", "/me/profile", { access: ["patient"], body: Profile }, async ({ tx, user, body: b }) => {
   if (b.date_of_birth > clinicDay()) throw new ApiError(422, "Date of birth is in the future.");
+  // Asked by the version 9 website. A child's record needs a parent or guardian, and the record is kept outside Bangladesh.
+  if (b.abroad === false) throw new ApiError(422, "Without this consent the clinic cannot save your profile.");
+  const adult = `${Number(clinicDay().slice(0, 4)) - 18}${clinicDay().slice(4)}`;
+  if (b.health !== undefined && b.date_of_birth > adult && !b.guardian) throw new ApiError(422, "A parent or guardian must agree for a patient under 18.");
   const old = await one(tx`select * from patients where user_id = ${user.id} for update`);
   const values = { full_name: b.full_name, date_of_birth: b.date_of_birth, sex: b.sex, phone: b.phone, address: b.address, blood_group: b.blood_group, emergency_contact: b.emergency_contact };
   let pid: string;
@@ -98,10 +110,11 @@ endpoint(me, "PUT", "/me/profile", { access: ["patient"], body: Profile }, async
     }
   }
   await tx`update users set full_name = ${b.full_name} where id = ${user.id}`;
-  for (const kind of ["privacy", "ai_processing", "messaging"] as const) {
+  for (const kind of ["privacy", "ai_processing", "messaging", "health", "abroad", "guardian"] as const) {
+    if (b[kind] === undefined) continue;
     const last = await one(tx`select granted from consents where patient_id = ${pid} and kind = ${kind} order by id desc limit 1`);
     if (last?.granted === b[kind]) continue;
-    await tx`insert into consents (patient_id, kind, granted, policy_version) values (${pid}, ${kind}, ${b[kind]}, ${config.policyVersion})`;
+    await tx`insert into consents (patient_id, kind, granted, policy_version) values (${pid}, ${kind}, ${b[kind]!}, ${config.policyVersion})`;
     await audit(tx, user, "consent.changed", "patient", pid, { kind, granted: b[kind] });
   }
   if (!old) await notifyPatient(tx, pid, "patient_registered", `registered:${pid}`);

@@ -26,7 +26,7 @@
         -330
       ],
       "parameters": {
-        "content": "## 1. Messages\nSends up to 25 ready-written messages in one go and reports each result. Supabase repeats a failed one after 2, 4, 8 and 16 minutes. A message already sent is not sent again.",
+        "content": "## 1. Messages\nSends up to 25 ready-written messages in one go and reports each result. Supabase repeats a failed one after 2, 4, 8 and 16 minutes. A message already sent is not sent again.\n\nVersion 9 reminders (medicines, visits, follow-ups, courses ending, morning emails for doctors, staff and administrators) are all sent by this path.",
         "width": 460,
         "height": 150
       }
@@ -669,7 +669,7 @@
         1000
       ],
       "parameters": {
-        "jsCode": "const c = $input.first().json, found = {};\nif (typeof c.scheduler_running !== 'boolean') found.backend = 'The clinic backend did not answer n8n. Check Supabase, and that the secret in n8n is the same as N8N_SHARED_SECRET.';\nelse {\n  if (!c.scheduler_running) found.schedule = 'The every-minute schedule has stopped. Reminders and repeated alerts are not being sent.';\n  if (c.overdue_cases > 0) found.cases = `${c.overdue_cases} urgent case(s) are waiting and nobody has taken them. Open the dashboard now.`;\n  if (c.undelivered_today > 0) found.messages = `${c.undelivered_today} message(s) could not be delivered in the last 24 hours. Open Automation in the admin dashboard to see why and retry.`;\n}\n// Email when a problem is new, when more messages fail, or when six hours have passed.\nconst memory = $getWorkflowStaticData('global'), before = memory.told ?? {}, now = Date.now();\nconst failed = c.undelivered_today ?? memory.failed ?? 0;\nconst due = Object.keys(found).filter((k) => !before[k] || now - before[k] >= 6 * 3600000 - 60000 || (k === 'messages' && failed > (memory.failed ?? 0)));\nmemory.failed = failed;\nmemory.told = Object.fromEntries(Object.keys(found).map((k) => [k, due.length ? now : before[k]]));\nreturn due.length ? [{ json: { clinic: c.clinic ?? 'Clinic', count: Object.keys(found).length, text: Object.values(found).map((t) => '- ' + t).join('\\n\\n') } }] : [];"
+        "jsCode": "const c = $input.first().json, found = {};\nif (typeof c.scheduler_running !== 'boolean') found.backend = 'The clinic backend did not answer n8n. Check Supabase, and that the secret in n8n is the same as N8N_SHARED_SECRET.';\nelse {\n  if (!c.scheduler_running) found.schedule = 'The every-minute schedule has stopped. Reminders and repeated alerts are not being sent.';\n  if (c.overdue_cases > 0) found.cases = `${c.overdue_cases} urgent case(s) are waiting and nobody has taken them. Open the dashboard now.`;\n  if (c.database_mb >= 350) found.storage = `The database holds ${c.database_mb} MB of the free 500 MB. Remove old uploaded reports or move to a paid plan.`;\n  if (c.undelivered_today > 0) found.messages = `${c.undelivered_today} message(s) could not be delivered in the last 24 hours. Open Automation in the admin dashboard to see why and retry.`;\n}\n// Email when a problem is new, when more messages fail, or when six hours have passed.\nconst memory = $getWorkflowStaticData('global'), before = memory.told ?? {}, now = Date.now();\nconst failed = c.undelivered_today ?? memory.failed ?? 0;\nconst due = Object.keys(found).filter((k) => !before[k] || now - before[k] >= 6 * 3600000 - 60000 || (k === 'messages' && failed > (memory.failed ?? 0)));\nmemory.failed = failed;\nmemory.told = Object.fromEntries(Object.keys(found).map((k) => [k, due.length ? now : before[k]]));\nreturn due.length ? [{ json: { clinic: c.clinic ?? 'Clinic', count: Object.keys(found).length, text: Object.values(found).map((t) => '- ' + t).join('\\n\\n') } }] : [];"
       }
     },
     {
@@ -748,7 +748,7 @@
         "sendTo": "={{ $('Settings').first().json.alert_email }}",
         "subject": "={{ $json.clinic }}: daily summary",
         "emailType": "text",
-        "message": "={{ [\n  'Visits today: ' + $json.visits_today,\n  'Visits completed yesterday: ' + $json.completed_yesterday,\n  'Open urgent cases: ' + $json.open_cases,\n  'Open tasks: ' + $json.open_tasks,\n  'Messages not delivered in the last 24 hours: ' + $json.undelivered_today,\n  'Documents that expire within 14 days: ' + $json.documents_expiring,\n].join('\\n') }}",
+        "message": "={{ [\n  'Visits today: ' + $json.visits_today,\n  'Visits completed yesterday: ' + $json.completed_yesterday,\n  'Open urgent cases: ' + $json.open_cases,\n  'Open tasks: ' + $json.open_tasks,\n  'Messages not delivered in the last 24 hours: ' + $json.undelivered_today,\n  'Documents that expire within 14 days: ' + $json.documents_expiring,\n  'Sign-ups waiting for approval: ' + ($json.signups_waiting ?? '-'),\n  'New messages from the website: ' + ($json.website_messages ?? '-'),\n  'Database size: ' + ($json.database_mb ?? '-') + ' MB of 500 MB',\n].join('\\n') }}",
         "options": {
           "appendAttribution": false
         }

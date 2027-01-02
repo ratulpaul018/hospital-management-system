@@ -97,7 +97,18 @@ doctorEndpoint("POST", "/clinical/visits/:id/prescriptions", { body: Prescriptio
   await tx`delete from prescriptions where consultation_id = ${c.id} and status = 'draft'`;
   const x = await one(tx`insert into prescriptions (consultation_id, patient_id, doctor_id, content_enc) values (${c.id}, ${a.patient_id}, ${user.doctor_id}, ${await encJson(body)}) returning id`);
   await audit(tx, user, "prescription.drafted", "prescription", x.id);
+  for (const { medicine } of body.items) { // offered to this doctor next time
+    await tx`insert into doctor_medicine_names (doctor_id, name) values (${user.doctor_id}, ${medicine.trim()}) on conflict (doctor_id, name) do update set uses = doctor_medicine_names.uses + 1`;
+  }
   return x;
+});
+
+doctorEndpoint("GET", "/clinical/medicine-names", {}, async ({ tx, user, c }) => {
+  const like = `${(c.req.query("q") ?? "").slice(0, 60).replace(/[\\%_]/g, "\\$&")}%`;
+  return (await tx`select name from (
+      select name, uses, 0 as place from doctor_medicine_names where doctor_id = ${user.doctor_id} and name ilike ${like}
+      union all select name, 0, 1 from medicine_names where name ilike ${like}
+    ) x group by name order by min(place), max(uses) desc, name limit 15`).map((x) => x.name);
 });
 
 async function myPrescription(tx: Tx, user: User, id: string): Promise<Row> {

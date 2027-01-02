@@ -144,13 +144,19 @@ export function PageHead({ title, sub, pills, workspace, today }: { title: strin
       <div className="flex flex-col gap-2 sm:items-end">{config?.demo && <p className="text-xs font-bold text-warn">{t("Demo data only. Not for real patients.")}</p>}
         {today && <p className="flex items-center gap-2.5 rounded-xl border border-line bg-card px-4 py-2.5 text-sm shadow-card"><Icon name="calendar" className="size-5 text-link" />{new Intl.DateTimeFormat(lang === "bn" ? "bn-BD" : "en-GB", { weekday: "short", day: "numeric", month: "long", timeZone: config?.timezone }).format(new Date())}</p>}</div></div></header>;
 }
+function SiteFooter() {
+  const { t } = useApp();
+  return <footer className="noprint mt-8 flex flex-wrap justify-center gap-x-6 gap-y-1 text-xs text-soft">{[["Privacy policy", "/privacy"], ["Terms of use", "/terms"], ["Contact us", "/contact"]].map(([l, h]) => <Link key={h} href={h} className="py-1 underline hover:text-link">{t(l)}</Link>)}</footer>;
+}
 /** The frame of every screen: green menu on the left, page on the right. */
-export const Wrap = ({ children }: { children: ReactNode }) => <div className="min-h-screen lg:flex"><Sidebar /><main className="min-w-0 flex-1 px-4 pb-10 sm:px-6">{children}</main></div>;
+export const Wrap = ({ children }: { children: ReactNode }) => <div className="min-h-screen lg:flex"><Sidebar /><main className="min-w-0 flex-1 px-4 pb-10 sm:px-6">{children}<SiteFooter /></main></div>;
 export function PublicNav({ active = "" }: { active?: string }) {
-  const { t, me, config } = useApp();
-  const links = [["Home", "/"], ["Services", "/#services"], ["Doctors", "/doctors"], ["About", "/#about"]];
-  return <nav aria-label="Main" className="mb-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-2xl border border-line bg-card px-5 py-2 shadow-card">
-    <Link href="/" className="flex items-center gap-2 text-sm font-bold max-sm:hidden"><Cross className="size-5 text-link" />{config?.clinic?.name ?? "HealthCare AI"}</Link>
-    <div className="order-3 flex w-full flex-wrap gap-x-6 gap-y-1 text-sm md:order-none md:w-auto md:gap-x-10 xl:gap-x-16">{links.map(([l, h]) => <Link key={l} href={h} className={cx("py-1.5 hover:text-link", active === l ? "font-bold text-link" : "text-soft")}>{t(l)}</Link>)}</div>
-    <div className="flex items-center gap-4"><Link href={me ? "/app" : "/login"} className="text-sm font-bold text-link">{t(me ? "Dashboard" : "Sign in")}</Link><LinkBtn href="/book">{t("Book appointment")}</LinkBtn></div></nav>;
+  const { t, me, config } = useApp(); const [open, setOpen] = useState(false);
+  const links = [["Home", "/"], ["Doctors & hospitals", "/doctors"], ["Services", "/#services"], ["FAQ", "/faq"], ["About", "/about"], ["Contact", "/contact"], ["Feedback", "/feedback"]];
+  return <nav aria-label="Main" className="mb-5 rounded-2xl border border-line bg-card px-5 py-2 shadow-card">
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+      <Link href="/" className="flex items-center gap-2 text-sm font-bold max-sm:hidden"><Cross className="size-5 text-link" />{config?.clinic?.name ?? "HealthCare AI"}</Link>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="min-h-10 rounded-xl border border-line px-4 text-xs font-bold md:hidden">{t("Pages")}</button>
+      <div className="flex items-center gap-4"><Link href={me ? "/app" : "/login"} className="text-sm font-bold text-link">{t(me ? "Dashboard" : "Sign in")}</Link><LinkBtn href="/book">{t("Book appointment")}</LinkBtn></div></div>
+    <div className={cx("mt-1 flex-col text-sm md:flex md:flex-row md:flex-wrap md:justify-center md:gap-x-7 md:border-t md:border-line md:pt-1 xl:gap-x-10", open ? "flex" : "hidden")}>{links.map(([l, h]) => <Link key={l} href={h} onClick={() => setOpen(false)} aria-current={active === l ? "page" : undefined} className={cx("py-1.5 hover:text-link", active === l ? "font-bold text-link" : "text-soft")}>{t(l)}</Link>)}</div></nav>;
 }

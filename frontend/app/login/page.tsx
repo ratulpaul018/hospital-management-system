@@ -72,6 +72,7 @@ export default function Login() {
         {mode !== "forgot" && <Label label={t("Password")}><Input required type="password" minLength={mode === "up" ? 10 : 1} autoComplete={mode === "up" ? "new-password" : "current-password"} placeholder={mode === "up" ? t("At least 10 characters") : "••••••••••••"} value={f.password} onChange={set("password")} /></Label>}
         {mode === "in" && <button type="button" onClick={() => change("forgot")} className="w-fit text-xs font-bold text-link">{t("Forgot password?")}</button>}
         <Err text={error || loadError} />{info && <Note tone="ok">{info}</Note>}
+        {mode === "up" && <p className="text-xs text-soft">{t("By creating an account you agree to these:")} <a className="font-bold text-link underline" href="/terms" target="_blank">{t("Terms of use")}</a> • <a className="font-bold text-link underline" href="/privacy" target="_blank">{t("Privacy policy")}</a></p>}
         <Btn type="submit" disabled={busy || !supabase}>{t(mode === "up" ? "Create an account" : mode === "forgot" ? "Send" : "Sign in")}</Btn>
         <p className="text-sm text-soft">{mode === "in" ? (role !== "Admin" ? <>{t("New here?")} <button type="button" className="font-bold text-link" onClick={() => change("up")}>{t("Create an account")}</button></> : t("Only the clinic's administrators can sign in here."))
           : <>{t("Already have an account?")} <button type="button" className="font-bold text-link" onClick={() => change("in")}>{t("Sign in")}</button></>}</p>
