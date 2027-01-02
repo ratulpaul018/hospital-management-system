@@ -18,7 +18,7 @@ export const config = {
   /** Website addresses allowed to call the API, comma separated. The first one is used in invitation emails. */
   siteUrls: get("PUBLIC_URL", "http://localhost:3000").split(",").map((u) => u.trim().replace(/\/+$/, "")).filter(Boolean),
   timezone: get("CLINIC_TIMEZONE", "Asia/Dhaka"),
-  policyVersion: "2026-12",
+  policyVersion: "2027-01",
   databaseUrl: get("SUPABASE_DB_URL"),
   encryptionKey: get("DATA_ENCRYPTION_KEY"), // base64, 32 bytes
 

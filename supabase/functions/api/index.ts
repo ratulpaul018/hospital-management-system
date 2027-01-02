@@ -17,6 +17,7 @@ import { knowledge } from "./routes/knowledge.ts";
 import { me } from "./routes/me.ts";
 import { patients } from "./routes/patients.ts";
 import { publicInfo } from "./routes/public.ts";
+import { site } from "./routes/site.ts";
 
 const app = new Hono().basePath("/api");
 
@@ -45,6 +46,6 @@ app.onError((ex, c) => {
 });
 app.notFound((c) => c.json({ detail: "Not found" }, 404));
 
-for (const routes of [publicInfo, me, appointments, patients, clinical, care, comms, knowledge, hospitals, admin, automation]) app.route("/", routes);
+for (const routes of [publicInfo, me, appointments, patients, clinical, care, comms, knowledge, hospitals, admin, automation, site]) app.route("/", routes);
 
 Deno.serve(app.fetch);
